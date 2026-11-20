@@ -69,6 +69,33 @@ until_field panes.0.title $'T␇itle␛]0;evil␇ end' 30 || fail "title shown a
 ctl -q wait contains=$'SURR-�-OK' timeout_ms:=5000 || fail "an output frame with a lone surrogate was dropped"
 echo "smoke-host: control characters in a title shown as control pictures; a lone surrogate becomes U+FFFD"
 
+# Desktop notifications: OSC 9 and OSC 777 come back from the host as
+# `notification` frames and are shown once each (recorded here: the sink
+# keeps a test run off the notification service). OSC 9 has no title, so
+# the pane's title stands in.
+shown() { ctl notify-dump --get "shown.$1" 2>/dev/null; }
+until_shown() { for _ in $(seq 1 50); do [[ "$(shown "$1")" == "$2" ]] && return 0; sleep 0.1; done; return 1; }
+ctl -q notify-dump clear:=true
+ctl -q text text='printf "\\033]9;built\\007\\033]777;notify;Tests;all green\\007"\n'
+until_shown 1.body "all green" || fail "notifications not shown: $(ctl notify-dump)"
+[[ "$(shown 0.body)" == "built" && "$(shown 0.summary)" == $'T␇itle␛]0;evil␇ end' ]] || fail "OSC 9 shown as [$(shown 0.summary)] [$(shown 0.body)]"
+[[ "$(shown 1.summary)" == "Tests" ]] || fail "OSC 777 title shown as [$(shown 1.summary)]"
+# A reattach replays the session's latest one, which was already shown;
+# one older than 30 s is not news; an id is shown once however often it
+# arrives.
+"$here/headless" host-restart "$dir" || fail "host restart"
+until_field panes.0.snapshots 3 100 || fail "no reconnect snapshot (snapshots $(field panes.0.snapshots))"
+until_field panes.0.link up || fail "link not back up"
+[[ "$(inject '{"type":"notification","session":"s","id":"stale","title":"Old","body":"old news","age":30001}')" == 1 ]] || fail "inject stale notification"
+for _ in 1 2; do
+  [[ "$(inject '{"type":"notification","session":"s","id":"recent","title":"Recent","body":"a <b>& c","age":29000}')" == 1 ]] || fail "inject recent notification"
+done
+until_shown 2.summary "Recent" || fail "a 29 s old notification was not shown: $(ctl notify-dump)"
+[[ "$(shown 2.body)" == "a <b>& c" ]] || fail "body shown as [$(shown 2.body)]"
+sleep 0.3
+[[ -z "$(shown 3.summary)" ]] || fail "more notifications than expected: $(ctl notify-dump)"
+echo "smoke-host: OSC 9 and OSC 777 shown once each; not again on reattach; a stale one dropped; a repeated id shown once"
+
 # A pane closed while its session floods output: close 1000 both ways, no
 # reset. Three times, at different points of the flood: the reader may be
 # busy feeding output when the close reply arrives (it must still read it).

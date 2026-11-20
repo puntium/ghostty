@@ -227,6 +227,20 @@ expect "other schemes: Copy only" "$(ctl url-chooser | json 'v["open_label"]')" 
 "$dev/realkeys" "$dir" -k Escape
 eventually "Escape cancels the chooser" false get url-chooser open
 expect "recorded launches" "$(ctl url-sink | json '[r["target"] for r in v["recorded"]]')" "['https://example.com/a', 'https://example.com/opened', 'mailto:someone@example.com']"
+# A program that saw the click and ran xdg-open itself: no chooser for the
+# link the click already opened or copied; once, and only for that link.
+ctl -q url target=https://example.com/echo action=open
+ctl -q url target=https://example.com/echo/ action=request
+sleep 0.3
+expect "request after a click on the link: no chooser" "$(get url-chooser open)" false
+ctl -q url target=https://example.com/echo action=request
+eventually "a second request asks" "Open in browser" get url-chooser focus
+ctl -q url-chooser press=cancel
+ctl -q url target=https://example.com/echo action=copy
+ctl -q url target=https://example.com/other action=request
+eventually "request for another link asks" "Open in browser" get url-chooser focus
+ctl -q url-chooser press=cancel
+eventually "chooser closed" false get url-chooser open
 eventually "focus back on the pane" true ctl dump text:=false --get panes.0.focused
 
 # --- 6. audit regressions (real pointer and keys, real pictures) ---------

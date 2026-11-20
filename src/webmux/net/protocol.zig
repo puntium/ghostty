@@ -2,7 +2,8 @@
 //! sends and expects them. Wire reference: host/internal/ptyhost/session.go
 //! (snapshot/output/title/exit), ptyhost.go (error), server/ws.go
 //! (input/resize/paste-image/clipboard-sync handling), server/paste.go
-//! (paste-result, open-url), README.md › Protocol.
+//! (paste-result, open-url), session.go again (notification), README.md ›
+//! Protocol.
 //!
 //! Server → client:
 //!   {"type":"snapshot","data":S,"cols":N,"rows":N,"title":S,"pid":N}
@@ -13,6 +14,7 @@
 //!   {"type":"error","message":S}          (no such session)
 //!   {"type":"paste-result","mode":"claude"|"path","path"?:S}
 //!   {"type":"open-url","url":S,"id":S}
+//!   {"type":"notification","session":S,"id":S,"title":S,"body":S,"age":N}
 //! Client → server:
 //!   {"type":"input","data":S}
 //!   {"type":"resize","cols":N,"rows":N}   (integers; host clamps 2..500 × 2..300)
@@ -33,6 +35,19 @@ pub const Snapshot = struct {
     pid: ?i64,
 };
 
+/// A desktop notification a program in `session` asked for (OSC 9 or
+/// OSC 777; `title` is empty for OSC 9). The host sends it on every open
+/// socket when it fires, and its latest one again after the snapshot of
+/// each attach of that session: `id` tells the copies apart from a new
+/// one, `age_ms` is how long ago it fired by the host's clock.
+pub const Notification = struct {
+    session: []const u8,
+    id: []const u8,
+    title: []const u8,
+    body: []const u8,
+    age_ms: u64,
+};
+
 pub const ServerFrame = union(enum) {
     snapshot: Snapshot,
     output: []const u8,
@@ -42,6 +57,7 @@ pub const ServerFrame = union(enum) {
     @"error": struct { message: []const u8 },
     paste_result: struct { mode: []const u8, path: ?[]const u8 },
     open_url: struct { url: []const u8, id: []const u8 },
+    notification: Notification,
     /// A frame type this client does not know (ignored by the backend).
     unknown: []const u8,
 };
@@ -91,6 +107,13 @@ pub fn parseServerFrame(arena: Allocator, text: []const u8) ParseError!ServerFra
     if (eql(typ, "open-url")) return .{ .open_url = .{
         .url = str(obj, "url") orelse "",
         .id = str(obj, "id") orelse "",
+    } };
+    if (eql(typ, "notification")) return .{ .notification = .{
+        .session = str(obj, "session") orelse "",
+        .id = str(obj, "id") orelse "",
+        .title = str(obj, "title") orelse "",
+        .body = str(obj, "body") orelse "",
+        .age_ms = @intCast(@max(0, int(obj, "age") orelse 0)),
     } };
     return .{ .unknown = typ };
 }
@@ -310,6 +333,13 @@ test "server frames parse (byte-exact host output)" {
     try t.expectEqualStrings("/tmp/p.png", pr.paste_result.path.?);
     const ou = try parseServerFrame(a, "{\"id\":\"open-1-0\",\"type\":\"open-url\",\"url\":\"https://x.y/\"}");
     try t.expectEqualStrings("https://x.y/", ou.open_url.url);
+    const nf = try parseServerFrame(a, "{\"type\":\"notification\",\"session\":\"abc\",\"id\":\"n1\",\"title\":\"\",\"body\":\"built\",\"age\":31000}");
+    try t.expectEqualStrings("abc", nf.notification.session);
+    try t.expectEqualStrings("n1", nf.notification.id);
+    try t.expectEqualStrings("", nf.notification.title);
+    try t.expectEqualStrings("built", nf.notification.body);
+    try t.expectEqual(@as(u64, 31000), nf.notification.age_ms);
+    try t.expectEqual(@as(u64, 0), (try parseServerFrame(a, "{\"type\":\"notification\",\"age\":-5}")).notification.age_ms);
     try t.expectEqualStrings("wat", (try parseServerFrame(a, "{\"type\":\"wat\"}")).unknown);
     try t.expectError(error.InvalidFrame, parseServerFrame(a, "[1]"));
     try t.expectError(error.InvalidFrame, parseServerFrame(a, "{\"data\":1}"));

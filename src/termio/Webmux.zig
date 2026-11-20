@@ -42,6 +42,9 @@
 //!   .session_error {message}     no such session; final
 //!   .paste_result {mode, path}   "claude" | "path"
 //!   .open_url {url, id}          dedupe by id
+//!   .notification {session, id, title, body, age_ms}
+//!                                any session's desktop notification;
+//!                                dedupe by id
 //!
 //! The callback runs on the backend's reader thread. Slices in the event
 //! are valid only during the call: copy them, marshal to the GTK main loop

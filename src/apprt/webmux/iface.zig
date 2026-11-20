@@ -408,9 +408,15 @@ pub const services = struct {
         open,
         /// Copy to the clipboard (shift-click).
         copy,
-        /// Ask with the open/copy chooser (a program on the host asked
-        /// for a browser; nobody clicked).
+        /// Ask with the open/copy chooser (nobody clicked, or the link
+        /// is one a click does not open).
         choose,
+        /// A program on the host asked for a browser (xdg-open): `choose`,
+        /// unless the user's own click on this very link was just acted
+        /// on. A program that has mouse reporting on and opens links
+        /// itself (Claude Code) answers the same click the client already
+        /// opened or copied.
+        request,
     };
 
     pub const LogLevel = enum { debug, info, warn, @"error" };
@@ -425,6 +431,20 @@ pub const services = struct {
 
     /// Act on a URL. `parent` is the widget the chooser is centred on.
     pub var url: *const fn (target: []const u8, action: UrlAction, parent: ?*gtk.Widget) void = defaultUrl;
+
+    /// Show a desktop notification that a program on the host asked for.
+    /// `conn_name` is the profile name of the connection it comes from;
+    /// `title` may be empty (the connection's name is shown instead).
+    /// `pane_id` is the pane a click on the notification leads to
+    /// (`revealPane`), or null.
+    pub var notify: *const fn (conn_name: ?[]const u8, pane_id: ?[]const u8, title: []const u8, body: []const u8) void = defaultNotify;
+
+    /// Bring a connection's view to the front with one of its panes
+    /// focused and scrolled into view, as a click on that pane in the
+    /// host's pill does. An unknown pane still shows the connection; an
+    /// unknown connection does nothing. Raising the window is the
+    /// caller's part.
+    pub var revealPane: *const fn (conn_name: ?[]const u8, pane_id: []const u8) void = defaultRevealPane;
 
     /// Append to the connection log, as the Electron pages do with
     /// `POST /log`. `conn_name` is the profile name; `data` is the text of
@@ -450,6 +470,12 @@ pub const services = struct {
     fn defaultStatus(conn_name: ?[]const u8, text: []const u8) void {
         _ = conn_name;
         log.info("status: {s}", .{text});
+    }
+    fn defaultNotify(conn_name: ?[]const u8, pane_id: ?[]const u8, title: []const u8, body: []const u8) void {
+        log.info("notification [{s}] pane {s}: {s}: {s}", .{ conn_name orelse "-", pane_id orelse "-", title, body });
+    }
+    fn defaultRevealPane(conn_name: ?[]const u8, pane_id: []const u8) void {
+        log.info("reveal pane [{s}] {s}", .{ conn_name orelse "-", pane_id });
     }
     fn defaultUrl(target: []const u8, action: UrlAction, parent: ?*gtk.Widget) void {
         _ = parent;

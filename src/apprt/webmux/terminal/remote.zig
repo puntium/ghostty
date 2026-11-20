@@ -30,6 +30,11 @@ const TerminalPane = @import("../pane.zig").TerminalPane;
 const log = std.log.scoped(.webmux_remote);
 const alloc = std.heap.c_allocator;
 
+/// A notification older than this when it arrives is not shown: the host
+/// repeats a session's latest one on every attach, and only one that
+/// fired while the client was briefly away is still news.
+pub const notification_replay_ms = 30_000;
+
 /// Electron removes an exited session's pane after this long
 /// (electron/ui/app.js, `exit`: `setTimeout(removeTile, 1200)`).
 pub const exit_close_delay_ms = 1200;
@@ -174,6 +179,7 @@ const Owned = union(enum) {
     session_error: []u8,
     paste_result: struct { claude: bool, path: ?[]u8 },
     open_url: struct { url: []u8, id: []u8 },
+    notification: struct { session: []u8, id: []u8, title: []u8, body: []u8, age_ms: u64 },
     socket: struct { ev: termio.Webmux.Event.Socket, reason: []u8 },
 
     fn copy(ev: *const termio.Webmux.Event) Allocator.Error!?Owned {
@@ -205,6 +211,16 @@ const Owned = union(enum) {
                 errdefer alloc.free(url);
                 break :blk .{ .open_url = .{ .url = url, .id = try alloc.dupe(u8, o.id) } };
             },
+            .notification => |n| blk: {
+                const session = try alloc.dupe(u8, n.session);
+                errdefer alloc.free(session);
+                const id = try alloc.dupe(u8, n.id);
+                errdefer alloc.free(id);
+                const title = try alloc.dupe(u8, n.title);
+                errdefer alloc.free(title);
+                const body = try alloc.dupe(u8, n.body);
+                break :blk .{ .notification = .{ .session = session, .id = id, .title = title, .body = body, .age_ms = n.age_ms } };
+            },
         };
     }
 
@@ -217,6 +233,12 @@ const Owned = union(enum) {
             .open_url => |o| {
                 alloc.free(o.url);
                 alloc.free(o.id);
+            },
+            .notification => |n| {
+                alloc.free(n.session);
+                alloc.free(n.id);
+                alloc.free(n.title);
+                alloc.free(n.body);
             },
             .socket => |sk| alloc.free(sk.reason),
         }
@@ -294,10 +316,23 @@ fn apply(pane: *TerminalPane, state: *State, proxy: *Proxy, ev: Owned) void {
         },
         .socket => {}, // handled in Delivery.run
         .open_url => |o| {
-            // Nobody clicked: offer the open/copy chooser, once per id
-            // (the host may deliver one id on several sockets).
-            if (seenOpenUrl(state.socket_path, o.id)) return;
-            iface.services.url(o.url, .choose, pane.as(gtk.Widget));
+            // A program ran xdg-open: offer the open/copy chooser, once
+            // per id (the host may deliver one id on several sockets),
+            // unless it is answering a click the client already opened.
+            if (seenId(state.socket_path, o.id)) return;
+            iface.services.url(o.url, .request, pane.as(gtk.Widget));
+        },
+        .notification => |n| {
+            // Once per id: it arrives on every pane's socket when it
+            // fires, and again whenever its session is attached anew.
+            if (seenId(state.socket_path, n.id)) return;
+            if (n.age_ms > notification_replay_ms) {
+                log.debug("notification {s} of session {s} is {d} ms old; not shown", .{ n.id, n.session, n.age_ms });
+                return;
+            }
+            // OSC 9 has no title: the session's pane title stands in.
+            const title = if (n.title.len > 0) n.title else sessionTitle(state.socket_path, n.session) orelse "";
+            iface.services.notify(state.connName(), n.session, title, n.body);
         },
     }
 }
@@ -401,12 +436,26 @@ fn logSocket(proxy: *Proxy, sk: termio.Webmux.Event.Socket, reason: []const u8) 
     iface.services.connLog(level, proxy.conn_name, msg, data);
 }
 
-/// open-url ids already shown, per host socket (Electron: the page-wide
-/// `seenOpenIds`). Bounded: the oldest ids are forgotten first.
+/// The title of the pane showing `session` on `socket_path` (borrowed;
+/// valid until control returns to the main loop), or null.
+fn sessionTitle(socket_path: []const u8, session: []const u8) ?[]const u8 {
+    for (live.items) |st| {
+        if (!std.mem.eql(u8, st.session_id, session)) continue;
+        if (!std.mem.eql(u8, st.socket_path, socket_path)) continue;
+        const pane = st.proxy.pane() orelse continue;
+        pane.unref(); // alive: its state is still registered
+        return pane.getTitle();
+    }
+    return null;
+}
+
+/// open-url and notification ids already acted on, per host socket
+/// (Electron: the page-wide `seenOpenIds`). Bounded: the oldest ids are
+/// forgotten first.
 var seen_ids: [256]?[]u8 = @splat(null);
 var seen_next: usize = 0;
 
-fn seenOpenUrl(socket_path: []const u8, id: []const u8) bool {
+fn seenId(socket_path: []const u8, id: []const u8) bool {
     var key_buf: [512]u8 = undefined;
     const key = std.fmt.bufPrint(&key_buf, "{s}\x00{s}", .{ socket_path, id }) catch return false;
     for (seen_ids) |maybe| {
@@ -418,8 +467,8 @@ fn seenOpenUrl(socket_path: []const u8, id: []const u8) bool {
     return false;
 }
 
-test "open-url dedupe is per host" {
-    try std.testing.expect(!seenOpenUrl("/a", "1"));
-    try std.testing.expect(seenOpenUrl("/a", "1"));
-    try std.testing.expect(!seenOpenUrl("/b", "1"));
+test "id dedupe is per host" {
+    try std.testing.expect(!seenId("/a", "1"));
+    try std.testing.expect(seenId("/a", "1"));
+    try std.testing.expect(!seenId("/b", "1"));
 }

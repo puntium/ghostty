@@ -388,6 +388,68 @@ status_seen "download failed: lower.txt: name too long for the target folder"
 [[ -z "$(ls -A "$dir/dl" | grep webmux-part || true)" ]] || fail "N6: temporary file left behind"
 chmod 755 "$dir/dl-ro"
 
+# --- upload from a column's bar (deviation 74) ---------------------------------------------
+# Every listing column has the bar with ⤒; the preview column does not.
+open_ "$H/uploads" "single.txt"
+ctl files-state entries:=false | python3 -I -c '
+import json, sys
+cols = [c for c in json.load(sys.stdin)["result"]["columns"] if not c["leaving"]]
+bad = [c["key"] for c in cols if c["has_upload"] != (c["kind"] == "listing")]
+sys.exit("upload button wrong on: %s" % bad if bad or len(cols) < 3 else 0)' || fail "column bars"
+colof() { # colof DIR: index of the listing column showing DIR
+  ctl files-state entries:=false | python3 -I -c '
+import json, sys
+cols = json.load(sys.stdin)["result"]["columns"]
+print([i for i, c in enumerate(cols) if c["key"] == sys.argv[1] and not c["leaving"]][0])' "$1"
+}
+mkdir -p "$L/pickdir/sub" "$L/pickdir/empty-sub"
+echo picked > "$L/picked.txt"; echo a > "$L/pickdir/a.txt"; echo inner > "$L/pickdir/sub/inner.txt"
+# What the chooser hands over goes to the directory of the column whose
+# button was used, here not the cursor's (the chooser's result handler).
+ctl -q files-upload "paths:=[\"$L/pasted.png\",\"$L/pickdir\"]" column:="$(colof "$H")"; idle bar-upload
+[[ -f "$H/pasted.png" && -f "$H/pickdir/sub/inner.txt" ]] || fail "bar upload into a column that is not the cursor's"
+expect "$(st dir)" "$H" "bar upload: the cursor's directory becomes the target"
+expect "$(st cursor)" "pickdir" "bar upload: the cursor lands on the last upload"
+status_seen "uploaded 3 file(s) → $H"
+rm -rf "$H/pasted.png" "$H/pickdir"
+# The real button, menu and choosers.
+open_ "$H" "uploads"
+uc="$(colof "$H/uploads")"
+click_at "upload:$uc"; sleep 0.3
+expect "$(st "columns.$uc.upload_menu")" "true" "real click on ⤒ opens the menu"
+"$here/realkeys" "$dir" -k Escape; sleep 0.3
+expect "$(st "columns.$uc.upload_menu")" "false" "Escape closes the upload menu"
+expect "$(st focused)" "true" "focus back in the browser after the menu"
+if [[ -n "$schemas" ]]; then
+  ctl -q files-click target=upload-files column:="$uc"; sleep 2
+  "$here/in-session" "$dir" swaymsg -t get_tree | grep -q '"name": "Upload files to uploads"' || fail "no file chooser"
+  expect "$(st last_dialog_folder)" "$dir/home" "the first chooser opens in the home folder"
+  "$here/realkeys" "$dir" "$L/picked.txt"; sleep 0.7
+  "$here/realkeys" "$dir" -k Return
+  for _ in $(seq 1 50); do [[ -e "$H/uploads/picked.txt" ]] && break; sleep 0.1; done
+  cmp -s "$L/picked.txt" "$H/uploads/picked.txt" || fail "upload through the file chooser"
+  idle chooser-upload
+  expect "$(st cursor)" "picked.txt" "chooser upload: cursor"
+  expect "$(st focused)" "true" "focus back in the browser after the chooser"
+  ctl -q files-click target=upload-folders column:="$(colof "$H/uploads")"; sleep 2
+  "$here/in-session" "$dir" swaymsg -t get_tree | grep -q '"name": "Upload folders to uploads"' || fail "no folder chooser"
+  expect "$(st last_dialog_folder)" "$L" "the next chooser opens where the last upload came from"
+  "$here/realkeys" "$dir" "$L/pickdir"; sleep 0.7
+  "$here/realkeys" "$dir" -k Return
+  for _ in $(seq 1 50); do [[ -e "$H/uploads/pickdir/sub/inner.txt" ]] && break; sleep 0.1; done
+  [[ -f "$H/uploads/pickdir/a.txt" && -f "$H/uploads/pickdir/sub/inner.txt" ]] || fail "upload through the folder chooser"
+  [[ ! -e "$H/uploads/pickdir/empty-sub" ]] || fail "folder chooser: empty folder was recreated"
+  idle chooser-folder-upload
+  # A dismissed chooser uploads nothing and says nothing.
+  n_status="$(grep -c 'status: ' "$dir/app.log")"
+  ctl -q files-click target=upload-files column:="$(colof "$H/uploads")"; sleep 2
+  "$here/in-session" "$dir" swaymsg -t get_tree | grep -q '"name": "Upload files to uploads"' || fail "no file chooser (cancel)"
+  ctl -q files-dialog-cancel; sleep 0.5
+  "$here/in-session" "$dir" swaymsg -t get_tree | grep -q '"name": "Upload files' && fail "cancelled chooser still open"
+  expect "$(grep -c 'status: ' "$dir/app.log")" "$n_status" "a dismissed chooser reports nothing"
+fi
+echo "smoke-files: column bar uploads ok"
+
 # Real pointer: a row click, the row buttons, the backdrop (F-10, F-11, F-52).
 open_ "$H" "README.md"
 click_at row:big.txt; idle row-click

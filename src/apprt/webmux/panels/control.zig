@@ -22,6 +22,7 @@ const settings_panel = @import("settings_panel.zig");
 const log_window = @import("log_window.zig");
 const toast = @import("toast.zig");
 const url = @import("url.zig");
+const notify = @import("notify.zig");
 
 pub fn register() void {
     const cmds = [_]control.Command{
@@ -43,9 +44,11 @@ pub fn register() void {
         .{ .name = "status", .help = "{text, from}: show a status message (iface.services.status); `from` = the connection it comes from", .handler = &statusShow },
         .{ .name = "status-front", .help = "{name}: tell the toast which connection is in front (null: the connection page), as the chrome will", .handler = &statusFront },
         .{ .name = "status-dump", .help = "the toast of the active window: visible, text", .handler = &statusDump },
-        .{ .name = "url", .help = "{target, action:open|copy|choose, pane}: iface.services.url, parent = terminal pane number `pane` (default: the focused one)", .handler = &urlAct },
+        .{ .name = "url", .help = "{target, action:open|copy|choose|request, pane}: iface.services.url, parent = terminal pane number `pane` (default: the focused one)", .handler = &urlAct },
         .{ .name = "url-sink", .help = "{mode:record|launch, clear}: the launch sink; returns what was recorded and last copied", .handler = &urlSink },
         .{ .name = "url-chooser", .help = "{press:cancel|copy|open}: the top link chooser's state, optionally press a button", .handler = &urlChooser },
+        .{ .name = "notify-dump", .help = "{clear}: the most recent desktop notifications (conn, pane, summary, body, sent), oldest first", .handler = &notifyDump },
+        .{ .name = "notify-click", .help = "{index}: a click on notification `index` of notify-dump (default: the latest)", .handler = &notifyClick },
         .{ .name = "panels-screenshot", .help = "{window:main|log, path, scale}: render that window (dialogs included) to a PNG", .handler = &screenshot },
         .{ .name = "panels-tree", .help = "{window:main|log, depth=12}: widget tree with CSS names and classes", .handler = &tree },
     };
@@ -309,7 +312,7 @@ fn statusDump(req: *Request) void {
 fn urlAct(req: *Request) void {
     const target = req.string("target") orelse return req.fail("missing \"target\"", .{});
     const name = req.string("action") orelse "choose";
-    const action = std.meta.stringToEnum(iface.services.UrlAction, name) orelse return req.fail("action: open|copy|choose", .{});
+    const action = std.meta.stringToEnum(iface.services.UrlAction, name) orelse return req.fail("action: open|copy|choose|request", .{});
     const parent: ?*gtk.Widget = blk: {
         const w = Application.default().activeWindow() orelse break :blk null;
         if (req.int("pane")) |i| {
@@ -343,6 +346,23 @@ fn urlSink(req: *Request) void {
     }
     if (req.boolean("clear") orelse false) url.clearRecorded();
     urlState(req);
+}
+
+fn notifyDump(req: *Request) void {
+    if (req.boolean("clear") orelse false) notify.clearRecent();
+    const Rec = struct { conn: ?[]const u8, pane: ?[]const u8, summary: []const u8, body: []const u8, sent: bool };
+    const recs = req.allocator().alloc(Rec, notify.recent.items.len) catch return req.fail("out of memory", .{});
+    for (notify.recent.items, recs) |s, *o| o.* = .{ .conn = s.target.conn, .pane = s.target.pane, .summary = s.summary, .body = s.body, .sent = s.sent };
+    req.ok(.{ .shown = recs });
+}
+
+fn notifyClick(req: *Request) void {
+    const n = notify.recent.items.len;
+    if (n == 0) return req.fail("no notifications", .{});
+    const i: usize = if (req.int("index")) |v| std.math.cast(usize, v) orelse return req.fail("index out of range", .{}) else n - 1;
+    if (i >= n) return req.fail("index out of range", .{});
+    notify.clicked(notify.recent.items[i].target, null);
+    req.ok(.{});
 }
 
 fn urlChooser(req: *Request) void {

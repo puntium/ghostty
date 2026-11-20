@@ -6,6 +6,10 @@
 //!            handler denies non-http(s)).
 //!   .copy    shift-click: http(s) is copied to the clipboard with the
 //!            status message `link copied`; anything else is inert.
+//!   .request a program on the host ran xdg-open: `.choose`, unless a
+//!            click on that same link was acted on in the last few
+//!            seconds (the program saw the click too and is opening the
+//!            link the client already opened or copied).
 //!   .choose  nobody clicked (a program ran xdg-open, or a mailto: link in
 //!            a markdown preview): the open/copy chooser, centred on the
 //!            parent's window: an AdwAlertDialog with the URL, then Cancel,
@@ -162,6 +166,7 @@ pub fn service(target: []const u8, action: iface.services.UrlAction, parent: ?*g
                 log.info("link not opened: only http(s) links open on a click", .{});
                 return;
             }
+            noteClicked(target);
             launch(.uri, target, windowOf(parent));
         },
         .copy => {
@@ -169,10 +174,54 @@ pub fn service(target: []const u8, action: iface.services.UrlAction, parent: ?*g
                 log.info("link not copied: only http(s) links are active", .{});
                 return;
             }
+            noteClicked(target);
             copyToClipboard(target, "link copied");
         },
         .choose => showChooser(target, parent),
+        .request => {
+            if (takeClicked(target)) {
+                log.info("link request dropped: the click on it was already acted on", .{});
+                return;
+            }
+            showChooser(target, parent);
+        },
     }
+}
+
+/// The link a click last opened or copied, and when. A program with mouse
+/// reporting on sees that click too, and one that opens links itself runs
+/// xdg-open on the host, which comes back as a `.request` for the same
+/// URL: that one is the click again, not a question to ask.
+var clicked: ?struct { url: []u8, at: i64 } = null;
+
+/// How long after a click a request for the same URL counts as that click
+/// (the program's xdg-open, the host's spool watcher, the socket).
+const clicked_window_us: i64 = 3 * std.time.us_per_s;
+
+fn noteClicked(target: []const u8) void {
+    if (clicked) |c| alloc.free(c.url);
+    clicked = .{
+        .url = alloc.dupe(u8, target) catch {
+            clicked = null;
+            return;
+        },
+        .at = glib.getMonotonicTime(),
+    };
+}
+
+/// True, once, if `target` is the link clicked a moment ago.
+fn takeClicked(target: []const u8) bool {
+    const c = clicked orelse return false;
+    if (glib.getMonotonicTime() - c.at > clicked_window_us) return false;
+    if (!sameLink(c.url, target)) return false;
+    alloc.free(c.url);
+    clicked = null;
+    return true;
+}
+
+/// The program may normalise the URL it opens (a trailing slash).
+fn sameLink(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, std.mem.trimEnd(u8, a, "/"), std.mem.trimEnd(u8, b, "/"));
 }
 
 // ---------------------------------------------------------------------------

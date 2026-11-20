@@ -1,4 +1,5 @@
-//! The panels' registration (features.zig): the status and URL services,
+//! The panels' registration (features.zig): the status, URL and
+//! notification services,
 //! and the application actions `app.show-settings` / `app.show-log` that
 //! the chrome's menu and shortcuts activate by name.
 //!
@@ -23,6 +24,7 @@ const iface = @import("../iface.zig");
 const Application = @import("../application.zig").Application;
 const toast = @import("toast.zig");
 const url = @import("url.zig");
+const notify = @import("notify.zig");
 const settings = @import("settings.zig");
 const settings_panel = @import("settings_panel.zig");
 const log_window = @import("log_window.zig");
@@ -30,6 +32,7 @@ const log_window = @import("log_window.zig");
 pub fn register() void {
     iface.services.status = toast.showFrom;
     iface.services.url = url.service;
+    iface.services.notify = notify.service;
     url.initSink();
 
     const app = Application.default();

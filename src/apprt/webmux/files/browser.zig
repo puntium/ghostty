@@ -12,7 +12,8 @@
 //!   live      one watch stream for the cursor's directory and one for the
 //!             directory under the cursor; focus re-lists everything shown.
 //!   mutate    rename (inline entry), delete (an alert dialog),
-//!             upload (drop, paste), download (save dialog).
+//!             upload (drop, paste, a column's ⤒ button and the native
+//!             file chooser), download (save dialog).
 //!
 //! Everything here runs on the main thread. Host calls go through
 //! `jobs.Task`; their results come back through `jobs.Shared.browser`,
@@ -159,6 +160,12 @@ pub const Col = struct {
     restore_scroll: ?f64 = null,
     /// Every entry of `listing` has its row (they are built in chunks).
     rows_done: bool = true,
+    /// The bar above the rows: the folder's name and the ⤒ upload button
+    /// (deviation 74). It stays while the listing under it is replaced.
+    head: ?*gtk.Box = null,
+    upload: ?*gtk.MenuButton = null,
+    /// The upload menu's entries, indexed by `PickKind`.
+    upload_items: [2]?*gtk.Button = .{ null, null },
 
     // preview
     pv: Pv = .{},
@@ -843,6 +850,7 @@ pub const Browser = extern struct {
         switch (spec.kind) {
             .listing => {
                 const col = self.newCol(.listing, spec.key, frame, col_min);
+                self.buildHead(col);
                 self.updateCol(col, spec);
                 return col;
             },
@@ -880,6 +888,71 @@ pub const Browser = extern struct {
     }
 
     // --- listing columns (F-05, F-06, F-08, F-09, F-10) ---------------------
+
+    /// The bar on top of a listing column (deviation 74): the folder's
+    /// name and ⤒, which uploads into that folder what the user picks in
+    /// the native file chooser. GTK's chooser picks files or folders, not
+    /// both at once, so ⤒ opens a two-entry menu.
+    fn buildHead(self: *Self, col: *Col) void {
+        _ = self;
+        const head = gtk.Box.new(.horizontal, 0);
+        head.as(gtk.Widget).addCssClass("files-col-head");
+
+        const key_z = dupeZ(col.key);
+        defer alloc.free(key_z);
+        const name_z = dupeZ(paths.base(col.key));
+        defer alloc.free(name_z);
+        const name = gtk.Label.new(name_z.ptr);
+        name.setXalign(0);
+        name.setEllipsize(.middle);
+        name.setSingleLineMode(1);
+        name.as(gtk.Widget).setHexpand(1);
+        name.as(gtk.Widget).addCssClass("files-col-name");
+        name.as(gtk.Widget).setTooltipText(key_z.ptr);
+        head.append(name.as(gtk.Widget));
+
+        const menu = gtk.Box.new(.vertical, 0);
+        const labels = [2][:0]const u8{ "Upload files…", "Upload folders…" };
+        const handlers = [2]*const fn (*gtk.Button, *Col) callconv(.c) void{ onUploadFilesClicked, onUploadFoldersClicked };
+        for (labels, handlers, 0..) |text, handler, i| {
+            const item = gtk.Button.newWithLabel(text.ptr);
+            item.as(gtk.Widget).addCssClass("flat");
+            if (item.getChild()) |l| l.setHalign(.start);
+            _ = gtk.Button.signals.clicked.connect(item, *Col, handler, col, .{});
+            menu.append(item.as(gtk.Widget));
+            col.upload_items[i] = item;
+        }
+        const pop = gtk.Popover.new();
+        pop.as(gtk.Widget).addCssClass("files-upload-menu");
+        pop.setChild(menu.as(gtk.Widget));
+        // Under the button's right edge, inside the column.
+        pop.as(gtk.Widget).setHalign(.end);
+
+        const mb = gtk.MenuButton.new();
+        // A child, not a label: a labelled menu button adds a dropdown arrow.
+        mb.setChild(gtk.Label.new("⤒").as(gtk.Widget));
+        mb.as(gtk.Widget).addCssClass("files-upload");
+        mb.as(gtk.Widget).setTooltipText("Upload files or folders here");
+        mb.as(gtk.Widget).setFocusable(0);
+        mb.as(gtk.Widget).setFocusOnClick(0);
+        mb.as(gtk.Widget).setValign(.center);
+        mb.setPopover(pop);
+        head.append(mb.as(gtk.Widget));
+
+        col.frame.append(head.as(gtk.Widget));
+        col.head = head;
+        col.upload = mb;
+    }
+
+    fn onUploadFilesClicked(_: *gtk.Button, col: *Col) callconv(.c) void {
+        if (col.upload) |mb| mb.popdown();
+        col.browser.pickUpload(col.key, .files);
+    }
+
+    fn onUploadFoldersClicked(_: *gtk.Button, col: *Col) callconv(.c) void {
+        if (col.upload) |mb| mb.popdown();
+        col.browser.pickUpload(col.key, .folders);
+    }
 
     fn sameListing(a: *const Listing, b: *const Listing) bool {
         if (a.truncated != b.truncated or a.entries.len != b.entries.len) return false;
@@ -1022,6 +1095,7 @@ pub const Browser = extern struct {
         var child = col.frame.as(gtk.Widget).getFirstChild();
         while (child) |c| {
             child = c.getNextSibling();
+            if (col.head) |h| if (c == h.as(gtk.Widget)) continue;
             col.frame.remove(c);
         }
         if (l.err) |e| {
@@ -3057,6 +3131,107 @@ pub const Browser = extern struct {
         priv.jobs_running += 1;
         priv.uploading = true;
         task.start();
+    }
+
+    // --- upload through the file chooser (deviation 74) ------------------------
+
+    pub const PickKind = enum { files, folders };
+
+    const Pick = struct {
+        shared: *jobs.Shared,
+        /// The remote directory, as it was when ⤒ was clicked: its column
+        /// may be gone by the time the chooser answers.
+        dir: []u8,
+        kind: PickKind,
+        cancellable: *gio.Cancellable,
+
+        fn destroy(p: *Pick) void {
+            p.shared.release();
+            p.cancellable.unref();
+            alloc.free(p.dir);
+            alloc.destroy(p);
+        }
+    };
+
+    /// The local folder the last upload was picked from, for the next
+    /// chooser of this run of the app (main thread only).
+    var last_upload_folder: ?[]u8 = null;
+
+    /// Ask for local files (or folders) in the native chooser and upload
+    /// them into the remote directory `d`, as a drop on its column does.
+    pub fn pickUpload(self: *Self, d: []const u8, kind: PickKind) void {
+        const priv = self.private();
+        const dialog = gtk.FileDialog.new();
+        defer dialog.unref();
+        const title = std.fmt.allocPrintSentinel(alloc, "Upload {s} to {s}", .{ @tagName(kind), paths.base(d) }, 0) catch return;
+        defer alloc.free(title);
+        dialog.setTitle(title.ptr);
+        dialog.setAcceptLabel("Upload");
+        dialog.setModal(1);
+        // Where the last upload came from, else the home folder; never the
+        // process's working directory (GTK's default).
+        const home_dir = std.mem.span(glib.getHomeDir());
+        const folder_path: ?[]const u8 = blk: {
+            if (last_upload_folder) |last| if (isDir(last)) break :blk last;
+            if (isDir(home_dir)) break :blk home_dir;
+            break :blk null;
+        };
+        if (folder_path) |fp| {
+            const fz = dupeZ(fp);
+            defer alloc.free(fz);
+            const folder = gio.File.newForPath(fz.ptr);
+            defer folder.unref();
+            dialog.setInitialFolder(folder);
+            if (priv.last_dialog_folder) |old| alloc.free(old);
+            priv.last_dialog_folder = dupe(fp);
+        }
+        const cancellable = gio.Cancellable.new();
+        if (priv.last_dialog) |old| old.unref();
+        priv.last_dialog = cancellable;
+        const ctx = alloc.create(Pick) catch return;
+        _ = cancellable.ref();
+        ctx.* = .{ .shared = priv.shared.retain(), .dir = dupe(d), .kind = kind, .cancellable = cancellable };
+        const win: ?*gtk.Window = if (self.as(gtk.Widget).getRoot()) |r| gobject.ext.cast(gtk.Window, r) else null;
+        switch (kind) {
+            .files => dialog.openMultiple(win, cancellable, onPickDone, ctx),
+            .folders => dialog.selectMultipleFolders(win, cancellable, onPickDone, ctx),
+        }
+    }
+
+    fn onPickDone(src: ?*gobject.Object, res: *gio.AsyncResult, data: ?*anyopaque) callconv(.c) void {
+        const ctx: *Pick = @ptrCast(@alignCast(data.?));
+        defer ctx.destroy();
+        const dialog: *gtk.FileDialog = @ptrCast(src.?);
+        var gerr: ?*glib.Error = null;
+        const model = switch (ctx.kind) {
+            .files => dialog.openMultipleFinish(res, &gerr),
+            .folders => dialog.selectMultipleFoldersFinish(res, &gerr),
+        };
+        if (gerr) |e| e.free();
+        // Dismissed: nothing to say.
+        const m = model orelse return;
+        defer m.unref();
+        var local: std.ArrayList([]const u8) = .empty;
+        defer {
+            for (local.items) |p| alloc.free(p);
+            local.deinit(alloc);
+        }
+        var i: c_uint = 0;
+        while (m.getObject(i)) |obj| : (i += 1) {
+            defer obj.unref();
+            const file: *gio.File = @ptrCast(@alignCast(obj));
+            // Only what has a local path (as a drop).
+            const p = file.getPath() orelse continue;
+            defer glib.free(p);
+            local.append(alloc, dupe(std.mem.span(p))) catch {};
+        }
+        if (local.items.len == 0) return;
+        if (std.fs.path.dirname(local.items[0])) |from_dir| {
+            if (last_upload_folder) |old| alloc.free(old);
+            last_upload_folder = dupe(from_dir);
+        }
+        const b = ctx.shared.browser orelse return;
+        from(b).uploadPaths(ctx.dir, local.items);
     }
 
     /// F-56: files or an image on the clipboard upload into the rightmost

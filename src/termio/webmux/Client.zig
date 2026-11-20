@@ -103,6 +103,10 @@ pub const Event = union(enum) {
     /// A program in the session asked to open a URL. The host may deliver
     /// the same id on several sockets; dedupe by id.
     open_url: struct { url: []const u8, id: []const u8 },
+    /// A program in some session of this host asked for a desktop
+    /// notification. The host delivers one id on every socket, and again
+    /// on a later attach of that session; dedupe by id.
+    notification: protocol.Notification,
     /// Socket lifecycle, for the connection log (the Electron page's
     /// `connect()` log lines, PARITY G-08).
     socket: Socket,
@@ -613,6 +617,7 @@ fn readLoop(self: *Client, ws: *WebSocket, arena: *std.heap.ArenaAllocator) Outc
             },
             .paste_result => |p| self.events.emit(.{ .paste_result = .{ .mode = p.mode, .path = p.path } }),
             .open_url => |u| self.events.emit(.{ .open_url = .{ .url = u.url, .id = u.id } }),
+            .notification => |n| self.events.emit(.{ .notification = n }),
             .unknown => |typ| log.debug("webmux: ignoring frame type={s}", .{typ}),
         }
     }

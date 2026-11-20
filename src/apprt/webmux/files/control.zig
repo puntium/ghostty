@@ -25,20 +25,21 @@ pub fn register() void {
     const cmds = [_]control.Command{
         .{ .name = "files-state", .help = "{pane=0, entries=true, limit=200}: file browser state: dir, cursor, columns (key, kind, widths, entries, highlight), preview (kind, narrow, md view, image size), drilled, watchers, rename, confirm, idle", .handler = &state },
         .{ .name = "files-key", .help = "{key, pane}: one key into the browser (its key controller's handler), e.g. Down, l, shift+D, F2, BackSpace", .handler = &key },
-        .{ .name = "files-click", .help = "{column, row} | {target: preview|download|rename|delete|rendered|source}: a click, through the click handlers", .handler = &click },
+        .{ .name = "files-click", .help = "{column, row} | {target: preview|download|rename|delete|rendered|source} | {target: upload|upload-files|upload-folders, column}: a click, through the click handlers (upload opens that column's ⤒ menu, upload-files / upload-folders pick its entry: the real chooser)", .handler = &click },
         .{ .name = "files-rename", .help = "{text, commit=true}: type into the open rename field and press Enter (commit) or Escape", .handler = &rename },
         .{ .name = "files-confirm", .help = "{answer: delete|cancel|escape|backdrop}: answer the delete confirmation", .handler = &confirm },
         .{ .name = "files-drop", .help = "{paths:[…], column | target:browser|preview}: drop local files on a column (the drop handler)", .handler = &drop },
         .{ .name = "files-drag", .help = "{column | target, leave=false}: show (or clear) the drop-target highlight as a hovering file drag does", .handler = &drag },
+        .{ .name = "files-upload", .help = "{column, paths:[…]}: upload local files and folders into that column's directory, as if picked in the chooser its ⤒ button opens", .handler = &upload },
         .{ .name = "files-paste", .help = "paste the clipboard into the browser (Ctrl+V)", .handler = &paste },
         .{ .name = "files-download", .help = "{path?, dest | cancel:true | dialog:true}: download the cursor file (or `path`): saved to `dest`, cancelled, or through the real save dialog", .handler = &download },
-        .{ .name = "files-dialog-cancel", .help = "cancel the open save dialog", .handler = &dialogCancel },
+        .{ .name = "files-dialog-cancel", .help = "cancel the open save or upload dialog", .handler = &dialogCancel },
         .{ .name = "files-open", .help = "{dir, cursor}: navigate (as a relative markdown link does)", .handler = &open },
         .{ .name = "files-link", .help = "{href, shift=false}: activate a markdown link in the preview", .handler = &link },
         .{ .name = "files-focus", .help = "{window=false}: focus the browser from outside (F-61), or simulate the window regaining focus", .handler = &focus },
         .{ .name = "files-scroll", .help = "{dx}: a wheel gesture on the strip (cancels the horizontal easing) scrolling by dx", .handler = &scroll },
         .{ .name = "files-wait", .help = "{timeout_ms=5000, pane}: answer once the browser is idle (no render, request or animation pending)", .handler = &wait },
-        .{ .name = "files-locate", .help = "{what: row:<name> | act-rename | act-delete | download | rendered | source | link:<href> | preview-body | confirm-cancel | confirm-delete}: centre of that thing in window coordinates (for webmux-dev/realpointer)", .handler = &locate },
+        .{ .name = "files-locate", .help = "{what: row:<name> | act-rename | act-delete | download | upload:<column> | upload-files:<column> | upload-folders:<column> | rendered | source | link:<href> | preview-body | confirm-cancel | confirm-delete}: centre of that thing in window coordinates (for webmux-dev/realpointer)", .handler = &locate },
         .{ .name = "files-motion", .help = "{reduce:true|false}: set GTK's gtk-enable-animations off/on (reduced motion)", .handler = &motion },
         .{ .name = "files-fit-title", .help = "{text, width}: the title fitted to a label of that width (F-15)", .handler = &fitTitle },
     };
@@ -89,6 +90,9 @@ const ColDump = struct {
     highlight_kind: ?[]const u8 = null,
     scroll_y: ?f64 = null,
     drop_highlight: bool,
+    /// The column's bar has the ⤒ upload button; its menu is open.
+    has_upload: bool = false,
+    upload_menu: bool = false,
     entries: ?[]const EntryDump = null,
     preview: ?PreviewDump = null,
 };
@@ -147,6 +151,8 @@ fn colDump(req: *Request, b: *Browser, c: *Col, with_entries: bool, limit: usize
         .x = x,
         .leaving = c.leaving,
         .drop_highlight = b.dropHighlight() == c.frame.as(gtk.Widget),
+        .has_upload = c.upload != null,
+        .upload_menu = if (c.upload) |mb| mb.getActive() != 0 else false,
     };
     switch (c.kind) {
         .listing => if (c.listing) |l| {
@@ -301,6 +307,13 @@ fn click(req: *Request) void {
             const pv = previewCol(b) orelse return req.fail("no preview", .{});
             const tb = pv.pv.toggle[if (t[0] == 'r') 0 else 1] orelse return req.fail("no markdown toggle", .{});
             tb.setActive(1); // emits toggled, as a click does
+        } else if (std.mem.startsWith(u8, t, "upload")) {
+            const w = uploadWidget(req, b, t, req.int("column")) orelse return;
+            // A menu entry is clicked in the open menu (a button that is not
+            // realized ignores `activate`).
+            const ci: usize = @intCast(req.int("column").?);
+            b.columns()[ci].upload.?.popup();
+            if (gobject.ext.cast(gtk.MenuButton, w) == null) _ = w.activate();
         } else return req.fail("unknown target {s}", .{t});
         return req.ok(.{ .ok = true });
     }
@@ -364,6 +377,51 @@ fn drop(req: *Request) void {
     const target = dropTarget(req, b) orelse return req.fail("no such drop target", .{});
     const dir = a.dupe(u8, b.dropDir(target)) catch "";
     b.dropFiles(target, list);
+    req.ok(.{ .dir = dir });
+}
+
+/// The ⤒ button of column `ci` ("upload") or an entry of its menu
+/// ("upload-files", "upload-folders"). Answers the request on failure.
+fn uploadWidget(req: *Request, b: *Browser, what: []const u8, ci: ?i64) ?*gtk.Widget {
+    const cols = b.columns();
+    const i = ci orelse {
+        req.fail("missing column", .{});
+        return null;
+    };
+    if (i < 0 or i >= cols.len) {
+        req.fail("no column {d}", .{i});
+        return null;
+    }
+    const c = cols[@intCast(i)];
+    const mb = c.upload orelse {
+        req.fail("column {d} has no upload button", .{i});
+        return null;
+    };
+    if (std.mem.eql(u8, what, "upload")) return mb.as(gtk.Widget);
+    const item = c.upload_items[if (std.mem.eql(u8, what, "upload-files")) 0 else if (std.mem.eql(u8, what, "upload-folders")) 1 else {
+        req.fail("unknown target {s}", .{what});
+        return null;
+    }].?;
+    return item.as(gtk.Widget);
+}
+
+fn upload(req: *Request) void {
+    const b = need(req) orelse return;
+    const v = req.get("paths") orelse return req.fail("missing \"paths\"", .{});
+    if (v != .array) return req.fail("\"paths\" must be an array", .{});
+    const a = req.allocator();
+    const list = a.alloc([]const u8, v.array.items.len) catch return req.fail("out of memory", .{});
+    for (v.array.items, list) |item, *o| {
+        if (item != .string) return req.fail("paths must be strings", .{});
+        o.* = item.string;
+    }
+    const cols = b.columns();
+    const ci = req.int("column") orelse return req.fail("missing \"column\"", .{});
+    if (ci < 0 or ci >= cols.len) return req.fail("no column {d}", .{ci});
+    const c = cols[@intCast(ci)];
+    if (c.upload == null) return req.fail("column {d} has no upload button", .{ci});
+    const dir = a.dupe(u8, c.key) catch "";
+    b.uploadPaths(c.key, list);
     req.ok(.{ .dir = dir });
 }
 
@@ -596,6 +654,11 @@ fn locate(req: *Request) void {
     if (std.mem.eql(u8, what, "act-delete")) {
         const w = findWidget(bw, @as([]const u8, "Delete (d)"), isActButton) orelse return req.fail("no delete button", .{});
         return centreIn(req, w);
+    }
+    if (std.mem.startsWith(u8, what, "upload")) {
+        const colon = std.mem.indexOfScalar(u8, what, ':') orelse return req.fail("{s} needs a column: {s}:<column>", .{ what, what });
+        const ci = std.fmt.parseInt(i64, what[colon + 1 ..], 10) catch return req.fail("bad column in {s}", .{what});
+        return centreIn(req, uploadWidget(req, b, what[0..colon], ci) orelse return);
     }
     const pv = previewCol(b);
     if (std.mem.eql(u8, what, "download")) {

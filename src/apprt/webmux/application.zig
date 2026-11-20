@@ -407,6 +407,9 @@ pub const Application = extern struct {
             .show_gtk_inspector,
             .render_inspector,
             .export_terminal_io,
+            // The host reports OSC 9/777 in a frame of its own, which is
+            // what gets shown (terminal/remote.zig); acting on the
+            // sequence in the output as well would show it twice.
             .desktop_notification,
             .command_finished,
             .progress_report,

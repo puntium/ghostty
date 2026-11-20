@@ -1,9 +1,10 @@
-//! The chrome's iface registrations (features.zig): the connection-log and
-//! download-folder services. The engine itself is created later, in
+//! The chrome's iface registrations (features.zig): the connection-log,
+//! download-folder and reveal-pane services. The engine itself is created later, in
 //! `hub.start` (Application.startup), and published as `iface.engine`.
 const std = @import("std");
 const iface = @import("../iface.zig");
 const hub = @import("hub.zig");
+const dev = @import("../dev.zig");
 
 const alloc = std.heap.c_allocator;
 
@@ -11,6 +12,18 @@ pub fn register() void {
     iface.services.connLog = connLog;
     iface.services.downloadDir = downloadDir;
     iface.services.setDownloadDir = setDownloadDir;
+    iface.services.revealPane = revealPane;
+}
+
+/// Show a connection with one of its panes focused and in view: what a
+/// click on that pane in the host's pill does (`Header.clickPillPane`).
+/// Showing a host also closes the Connections and settings dialog.
+fn revealPane(conn_name_in: ?[]const u8, pane_id: []const u8) void {
+    var nb: [4096]u8 = undefined;
+    const name = resolveAlias(conn_name_in orelse return, &nb);
+    const e = hub.find(name) orelse return dev.focusPane(pane_id);
+    hub.userShow(e);
+    if (e.view.workspace) |ws| ws.focusPane(pane_id);
 }
 
 /// Append to the connection log as a page entry (src=page), the way the

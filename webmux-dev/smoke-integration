@@ -109,6 +109,25 @@ if [[ "$moved" == "$other" ]]; then ctl -q menu action=activate label="Focus Lef
 until_ 25 eq "$moved" get conns header.pills.0.minimap.focused || fail "a's map did not follow a keyboard focus move"
 ok "two hosts: own workspaces and layout files; setFront both ways; focus follows; page visits keep the workspace; pill minimaps (dev. 73)"
 
+# A click on a desktop notification leads to the pane that asked for it:
+# its host comes to the front (closing the Connections dialog on the way)
+# and the pane is focused. Here a's pane $moved asks; the click comes while
+# b is in front, a's focus is on $other and Connections is open.
+ctl -q notify-dump clear:=true
+ctl -q text text='printf "\\033]9;job done\\007"\n'
+until_ 50 eq "job done" get notify-dump shown.0.body || fail "notification not shown: $(ctl notify-dump)"
+[[ "$(get notify-dump shown.0.conn) $(get notify-dump shown.0.pane)" == "a $moved" ]] || fail "notification target: $(ctl notify-dump)"
+ctl -q pill action=pane name=a pane="$other"
+ctl -q key key=ctrl+2
+ctl -q key key=ctrl+shift+o
+[[ "$(get conns front) $(get conns page.open)" == "b true" ]] || fail "setup: front $(get conns front), page open $(get conns page.open)"
+ctl -q notify-click
+[[ "$(get conns front)" == a ]] || fail "notification click did not show a"
+[[ "$(get conns page.open)" == false ]] || fail "notification click left Connections open"
+[[ "$(ws 0 'v["focused"]')" == "$moved" ]] || fail "notification click did not focus the pane"
+until_ 25 eq "$moved" ws 0 'v["has_keyboard_focus_in"]' || fail "keyboard focus not in the notifying pane"
+ok "a notification click shows its host and focuses its pane"
+
 # --- 3. settings, zoom, scheme ------------------------------------------------------
 before="$(ws 0 'round(v["col_max"])')"
 ctl -q settings-set fade:=70 min_cols:=60 max_cols:=100

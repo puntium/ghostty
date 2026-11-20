@@ -56,6 +56,13 @@ const View = struct {
 
 var view: ?*View = null;
 
+/// `iface.services.revealPane` for the dev view: there is one connection,
+/// always in front.
+pub fn focusPane(id: []const u8) void {
+    const v = view orelse return;
+    if (v.workspace) |ws| ws.focusPane(id);
+}
+
 /// Fill a new window with the dev connection view. Main thread.
 pub fn populate(win: *Window) void {
     const path = socketPath().?;
