@@ -18,6 +18,24 @@ const KeyEvent = key_event.KeyEvent;
 const shortcuts = @import("../shortcuts.zig");
 const termconfig = @import("../config.zig");
 const iface = @import("../iface.zig");
+const palette = @import("../palette.zig");
+
+/// The palette in use (palette.zig), for `dump`: what the `gtk` colour mode
+/// read from the theme.
+fn paletteDump() struct { dark: bool, bg: [7]u8, panel: [7]u8, border: [7]u8, text: [7]u8, term_text: [7]u8, accent: [7]u8, title_focus: [7]u8, danger: [7]u8 } {
+    const p = palette.current();
+    return .{
+        .dark = p.dark,
+        .bg = palette.hex(p.bg),
+        .panel = palette.hex(p.panel),
+        .border = palette.hex(p.border),
+        .text = palette.hex(p.text),
+        .term_text = palette.hex(p.term_text),
+        .accent = palette.hex(p.accent),
+        .title_focus = palette.hex(p.title_focus),
+        .danger = palette.hex(p.danger),
+    };
+}
 
 const log = std.log.scoped(.webmux_control);
 
@@ -31,7 +49,7 @@ pub fn register() void {
     control.register(.{ .name = "selection", .help = "the focused pane's selected text (null if none)", .handler = &selection });
     control.register(.{ .name = "wait", .help = "{contains, timeout_ms=5000}: answer once the focused pane's visible text contains a string", .handler = &wait });
     control.register(.{ .name = "resize", .help = "{width, height}: set the active window's size", .handler = &resize });
-    control.register(.{ .name = "theme", .help = "{scheme:dark|light}: switch the terminal colour scheme", .handler = &theme });
+    control.register(.{ .name = "theme", .help = "{scheme:dark|light|gtk}: switch the colour mode (gtk: the GTK theme's colours, read again on each call)", .handler = &theme });
     control.register(.{ .name = "clipboard-sync", .help = "run iface.hooks.clipboardSync for the focused pane's connection (what the chrome does on window focus)", .handler = &clipboardSync });
     control.register(.{ .name = "focus", .help = "{value:bool}: give the focused pane keyboard focus, or take it away from the window's widgets", .handler = &focus });
     control.register(.{ .name = "shown", .help = "{value:bool}: Pane.setShown on the focused pane", .handler = &shown });
@@ -178,6 +196,7 @@ fn dumpInner(req: *Request) !void {
             .display = std.mem.span(widget.getDisplay().getName()),
         },
         .scheme = @tagName(app.getScheme()),
+        .palette = paletteDump(),
         .focused_pane = focused_index,
         .last_shortcut = shortcuts.last_action,
         .panes = dumps,
@@ -511,7 +530,7 @@ fn resize(req: *Request) void {
 
 fn theme(req: *Request) void {
     const name = req.string("scheme") orelse return req.fail("missing \"scheme\"", .{});
-    const scheme = termconfig.Scheme.fromString(name) orelse return req.fail("scheme must be dark or light", .{});
+    const scheme = termconfig.Scheme.fromString(name) orelse return req.fail("scheme must be dark, light or gtk", .{});
     Application.default().setScheme(scheme) catch |err| return req.fail("failed: {t}", .{err});
     req.ok(.{ .scheme = name });
 }

@@ -1,4 +1,5 @@
-/* Terminal pane styles (loaded once by TerminalPane's class init).
+/* Terminal pane styles (loaded once by TerminalPane's class init, above
+   the user's stylesheet: the column's width is part of the layout).
    T-10: a 10px scrollbar column on a transparent track, with a pill thumb
    inset by 3px. Colours from electron/ui/index.html:102-111. */
 

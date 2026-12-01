@@ -90,7 +90,8 @@ fn apply(next: conn.Settings, force: bool) void {
 
 /// The terminal scheme and the app's light/dark follow the theme.
 fn applyScheme(s: *const conn.Settings) void {
-    const want: termconfig.Scheme = if (model.themeOf(s).dark) .dark else .light;
+    const theme = model.themeOf(s);
+    const want: termconfig.Scheme = if (theme.gtk) .gtk else if (theme.dark) .dark else .light;
     const app = Application.default();
     if (app.getScheme() == want) return;
     app.setScheme(want) catch |err| log.warn("could not switch the colour scheme: {t}", .{err});

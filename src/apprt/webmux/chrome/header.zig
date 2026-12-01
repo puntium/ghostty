@@ -319,6 +319,10 @@ pub const Header = struct {
         const rw = p.root.as(gtk.Widget);
         const active = hub.hub.active == e;
         setClass(rw, "active", active);
+        // The ✕ takes clicks only on the host in front (`clickPillX`);
+        // elsewhere the pill under it gets them, minimap included.
+        p.x.as(gtk.Widget).setCanTarget(@intFromBool(active));
+        p.x.as(gtk.Widget).setTooltipText(if (active) "Disconnect" else null);
         p.map.setEmphasized(active);
         const cls: [:0]const u8 = dotClass(e);
         if (!std.mem.eql(u8, cls, p.state_class)) {
@@ -388,8 +392,13 @@ pub const Header = struct {
         if (e.view.workspace) |ws| ws.focusPane(pane);
     }
 
-    pub fn clickPillX(_: *Header, id: u64) void {
+    /// A click on a pill's ✕ disconnects the host in front. On any other
+    /// pill it is a click on the pill: the first click on a host always
+    /// switches to it and can never close it (the ✕ sits where a hurried
+    /// click on a small pill lands).
+    pub fn clickPillX(h: *Header, id: u64) void {
         const e = hub.findId(id) orelse return;
+        if (hub.hub.active != e) return h.clickPill(id);
         hub.disconnect(e.name);
         hub.focusContent();
     }

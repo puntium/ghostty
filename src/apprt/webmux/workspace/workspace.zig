@@ -57,6 +57,7 @@ const store = @import("store.zig");
 const sessions = @import("sessions.zig");
 const PaneFrame = @import("frame.zig").PaneFrame;
 const frame_mod = @import("frame.zig");
+const palette = @import("../palette.zig");
 
 const log = std.log.scoped(.webmux_workspace);
 const alloc = std.heap.c_allocator;
@@ -1547,13 +1548,11 @@ pub const Workspace = extern struct {
     fn drawScrollbar(self: *Self, snap: *gtk.Snapshot) void {
         const priv = self.private();
         const sb = self.scrollbarGeom() orelse return;
-        const dark = frame_mod.isDark();
+        const pal = palette.current();
         const hot = priv.sb_hover or priv.sb_drag != null;
-        // --scrollbar / --scrollbar-hover in both schemes.
-        const c: gdk.RGBA = if (dark)
-            .{ .f_red = 200.0 / 255.0, .f_green = 200.0 / 255.0, .f_blue = 216.0 / 255.0, .f_alpha = if (hot) 0.4 else 0.22 }
-        else
-            .{ .f_red = 52.0 / 255.0, .f_green = 59.0 / 255.0, .f_blue = 88.0 / 255.0, .f_alpha = if (hot) 0.45 else 0.25 };
+        // --scrollbar / --scrollbar-hover: the text colour, faint.
+        const alpha: f32 = if (pal.dark) (if (hot) 0.4 else 0.22) else (if (hot) 0.45 else 0.25);
+        const c: gdk.RGBA = palette.withAlpha(pal.text, alpha);
         const t = sb.thumb;
         var rr: gsk.RoundedRect = undefined;
         _ = rr.initFromRect(&rect(t.x + 3, t.y + 3, t.w - 6, t.h - 6), 2);
@@ -1870,7 +1869,7 @@ pub const Workspace = extern struct {
         if (grows) pushRoundedClip(snapshot_, rect(a.x - sx, a.y, cw, ch), radius);
         w.snapshotChild(child, snapshot_);
         if (f.fresh and p < 1) {
-            var cover = frame_mod.stripColor(frame_mod.isDark());
+            var cover = frame_mod.stripColor();
             cover.f_alpha = @floatCast(1 - p);
             // One pixel wider than the element: its focus ring.
             snapshot_.appendColor(&cover, &rect(a.x - sx - 1, a.y - 1, (if (grows) cw else a.w) + 2, (if (grows) ch else a.h) + 2));
@@ -1959,6 +1958,8 @@ pub const Workspace = extern struct {
 
         const sm = adw.StyleManager.getDefault();
         _ = gobject.Object.signals.notify.connect(sm, *Self, schemeChanged, self, .{ .detail = "dark" });
+        // The colour mode, or the GTK theme under the `gtk` mode.
+        palette.subscribe(self, paletteChanged);
         self.applyScheme();
 
         const group = ext.actions.addAsGroup(Self, self, iface.actions.pane_group, &command_actions);
@@ -1988,7 +1989,13 @@ pub const Workspace = extern struct {
         self.applyScheme();
     }
 
-    /// Light/dark follows libadwaita's style manager (the app forces it).
+    fn paletteChanged(ud: ?*anyopaque) void {
+        const self: *Self = @ptrCast(@alignCast(ud.?));
+        self.applyScheme();
+    }
+
+    /// Which half of the stylesheet applies follows the palette, and what
+    /// is drawn in code is drawn again.
     fn applyScheme(self: *Self) void {
         const w = self.as(gtk.Widget);
         if (frame_mod.isDark()) w.removeCssClass("light") else w.addCssClass("light");
@@ -2004,6 +2011,7 @@ pub const Workspace = extern struct {
             // Pending changes reach the file before the panes go.
             if (priv.save_source != 0) self.saveNow();
             iface.settings.unsubscribe(self);
+            palette.unsubscribe(self);
             inline for (.{ "list_retry", "cell_poll" }) |f| {
                 if (@field(priv, f) != 0) {
                     _ = glib.Source.remove(@field(priv, f));

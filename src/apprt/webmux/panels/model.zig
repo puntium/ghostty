@@ -28,13 +28,18 @@ pub const Theme = struct {
     label: [:0]const u8,
     /// Which built-in terminal scheme and libadwaita appearance it uses.
     dark: bool,
+    /// The colours come from the GTK theme (palette.zig); `dark` is then
+    /// only what applies until the theme has been read.
+    gtk: bool = false,
 };
 
-/// electron/ui/settings.js THEMES, in select order. The first is the
-/// fallback for unknown ids.
+/// electron/ui/settings.js THEMES, in select order, then this client's
+/// own `gtk` (the other clients read an unknown id as dark). The first is
+/// the fallback for unknown ids.
 pub const themes = [_]Theme{
     .{ .id = "dark", .label = "Dark mode default", .dark = true },
     .{ .id = "light", .label = "Light mode", .dark = false },
+    .{ .id = "gtk", .label = "GTK theme colours", .dark = true, .gtk = true },
 };
 
 pub const defaults: Settings = .{};
@@ -354,6 +359,8 @@ fn withTheme(id: []const u8) Settings {
 test "panels model: theme list, unknown ids fall back to dark" {
     try testing.expectEqual(@as(usize, 0), themeIndex("dark"));
     try testing.expectEqual(@as(usize, 1), themeIndex("light"));
+    try testing.expectEqual(@as(usize, 2), themeIndex("gtk"));
+    try testing.expect(themes[2].gtk and !themes[0].gtk and !themes[1].gtk);
     try testing.expectEqual(@as(usize, 0), themeIndex("solarized"));
     try testing.expectEqualStrings("Dark mode default", themes[0].label);
     try testing.expectEqualStrings("Light mode", themes[1].label);

@@ -2029,14 +2029,17 @@ pub const TerminalPane = extern struct {
             gobject.ext.ensureType(RenderSurface);
             gtk.Widget.Class.setCssName(class.as(gtk.Widget.Class), "terminal-pane");
             // The pane's stylesheet, once for the process (no chrome file
-            // needs to load it).
+            // needs to load it). Above the user's stylesheet: the
+            // workspace counts the scrollbar column as 10 px
+            // (geometry.zig `metrics`), and a GTK theme's scrollbar (a
+            // wider slider, a border) would take columns from the grid.
             if (gdk.Display.getDefault()) |display| {
                 const css = gtk.CssProvider.new();
                 css.loadFromString(@embedFile("terminal/terminal.css"));
                 gtk.StyleContext.addProviderForDisplay(
                     display,
                     css.as(gtk.StyleProvider),
-                    gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+                    @import("palette.zig").priority_fixed,
                 );
             }
 

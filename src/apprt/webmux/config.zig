@@ -41,10 +41,13 @@ const cli = @import("../../cli.zig");
 const CoreConfig = configpkg.Config;
 const config_webmux = @import("../../config/webmux.zig");
 
-/// The terminal colour scheme (Electron: settings.theme).
+/// The terminal colour scheme (Electron: settings.theme). `gtk` is the
+/// dark or the light scheme with the GTK theme's own background, text and
+/// selection colours (`ThemeColors`, from palette.zig).
 pub const Scheme = enum {
     dark,
     light,
+    gtk,
 
     pub fn fromString(s: []const u8) ?Scheme {
         return std.meta.stringToEnum(Scheme, s);
@@ -150,12 +153,34 @@ const light =
     \\
 ;
 
-/// The config text for a scheme, in Ghostty's config-file syntax.
-pub fn text(scheme: Scheme) []const u8 {
-    return switch (scheme) {
-        .dark => common ++ terminal_keybinds ++ dark,
-        .light => common ++ terminal_keybinds ++ light,
-    };
+/// The config text for a built-in scheme, in Ghostty's config-file syntax.
+pub fn text(is_dark: bool) []const u8 {
+    return if (is_dark) common ++ terminal_keybinds ++ dark else common ++ terminal_keybinds ++ light;
+}
+
+/// What the `gtk` scheme takes from the theme, as `#rrggbb`. The ANSI
+/// palette stays the built-in one of the same darkness: a GTK theme has
+/// no sixteen terminal colours to give.
+pub const ThemeColors = struct {
+    dark: bool,
+    background: [7]u8,
+    foreground: [7]u8,
+    /// Opaque (see the top comment on selection colours).
+    selection: [7]u8,
+};
+
+/// The lines that put a theme's colours over a built-in scheme (a later
+/// line of a key replaces an earlier one).
+fn themeText(buf: []u8, c: ThemeColors) []const u8 {
+    return std.fmt.bufPrint(buf,
+        \\background = {s}
+        \\foreground = {s}
+        \\cursor-color = {s}
+        \\cursor-text = {s}
+        \\selection-background = {s}
+        \\selection-foreground = cell-foreground
+        \\
+    , .{ c.background, c.foreground, c.foreground, c.background, c.selection }) catch unreachable;
 }
 
 /// xterm.js web-links addon's URL regex (config/webmux.zig, shared with
@@ -165,13 +190,26 @@ pub const url_regex = config_webmux.url_regex;
 /// Build the finalized Ghostty configuration. Caller owns the result
 /// (`deinit`). Parse problems end up in `_diagnostics` and are logged by
 /// the caller; they are bugs in this file.
-pub fn build(alloc: Allocator, scheme: Scheme) !CoreConfig {
+/// `theme` is used by the `gtk` scheme alone; without it that scheme is the
+/// dark one.
+pub fn build(alloc: Allocator, scheme: Scheme, theme: ?ThemeColors) !CoreConfig {
     var config = try CoreConfig.default(alloc);
     errdefer config.deinit();
 
-    var reader: std.Io.Reader = .fixed(text(scheme));
+    const is_dark = switch (scheme) {
+        .dark => true,
+        .light => false,
+        .gtk => if (theme) |t| t.dark else true,
+    };
+    var reader: std.Io.Reader = .fixed(text(is_dark));
     var iter: cli.args.LineIterator = .{ .r = &reader, .filepath = "<webmux-gtk built-in config>" };
     try config.loadIter(alloc, &iter);
+    if (scheme == .gtk) if (theme) |t| {
+        var buf: [512]u8 = undefined;
+        var theme_reader: std.Io.Reader = .fixed(themeText(&buf, t));
+        var theme_iter: cli.args.LineIterator = .{ .r = &theme_reader, .filepath = "<webmux-gtk theme colours>" };
+        try config.loadIter(alloc, &theme_iter);
+    };
     try config.finalize();
     // URLs underline and click without a modifier, like xterm.js's
     // web-links addon (config/webmux.zig, shared with the macOS client).
@@ -181,8 +219,8 @@ pub fn build(alloc: Allocator, scheme: Scheme) !CoreConfig {
 
 test "built-in config parses cleanly and keeps only the terminal keybinds" {
     const testing = std.testing;
-    inline for (.{ Scheme.dark, Scheme.light }) |scheme| {
-        var config = try build(testing.allocator, scheme);
+    inline for (.{ Scheme.dark, Scheme.light, Scheme.gtk }) |scheme| {
+        var config = try build(testing.allocator, scheme, null);
         defer config.deinit();
 
         try testing.expect(config._diagnostics.empty());
@@ -193,6 +231,25 @@ test "built-in config parses cleanly and keeps only the terminal keybinds" {
         try testing.expect(!config.@"clipboard-paste-protection");
         try testing.expect(config.@"cursor-style-blink".?);
     }
+}
+
+test "the gtk scheme takes the theme's colours over a built-in palette" {
+    const testing = std.testing;
+    var config = try build(testing.allocator, .gtk, .{
+        .dark = false,
+        .background = "#fafafa".*,
+        .foreground = "#202020".*,
+        .selection = "#c0d0f0".*,
+    });
+    defer config.deinit();
+    try testing.expect(config._diagnostics.empty());
+    const bg = config.background.toTerminalRGB();
+    try testing.expectEqual([3]u8{ 0xfa, 0xfa, 0xfa }, [3]u8{ bg.r, bg.g, bg.b });
+    const fg = config.foreground.toTerminalRGB();
+    try testing.expectEqual([3]u8{ 0x20, 0x20, 0x20 }, [3]u8{ fg.r, fg.g, fg.b });
+    // The light scheme's ANSI red, not the dark one's.
+    const red = config.palette.value[1];
+    try testing.expectEqual([3]u8{ 0xc8, 0x28, 0x3f }, [3]u8{ red.r, red.g, red.b });
 }
 
 test "url regex stops at an empty cell" {
@@ -220,7 +277,7 @@ test "url regex stops at an empty cell" {
 
 test "scheme backgrounds" {
     const testing = std.testing;
-    var config = try build(testing.allocator, .light);
+    var config = try build(testing.allocator, .light, null);
     defer config.deinit();
     const bg = config.background.toTerminalRGB();
     try testing.expectEqual(@as(u8, 0xf4), bg.r);

@@ -188,7 +188,9 @@ src/apprt/webmux/
   terminal/factory.zig        iface.factories.terminal: the Pane vtable over TerminalPane
   terminal/clipboard.zig      paste keys, image paste/conversion, clipboard sync hook, copy, PRIMARY
   terminal/links.zig          link/OSC 8 hit testing, Alt+click arrows, sticky-bottom band
-  terminal/terminal.css       the pane's stylesheet (scrollbar), loaded by the pane class
+  terminal/terminal.css       the pane's stylesheet (scrollbar), loaded by the pane class above the user's
+  palette.zig, palette.css    the colours of each colour mode (dark, light, the GTK theme's), and the
+                              stylesheets that follow them (the title's label, the gtk mode's overlay)
   iface.zig                   the seams between feature areas (the lead's; do not edit)
   iface_test.zig              analyses every iface declaration; registry tests
   features.zig                every area's register(), called once at startup
@@ -207,7 +209,7 @@ src/apprt/webmux/
   key_event.zig               KeyEvent (real or synthesized), chord parsing
   key.zig                     GDK ↔ Ghostty key translation (copied, Wayland-only)
   shortcuts.zig               the shell's shortcut table (chord → GAction)
-  config.zig                  the built-in Ghostty config (Electron defaults, both schemes)
+  config.zig                  the built-in Ghostty config (Electron defaults, both schemes, the theme's colours)
   config_object.zig           WebmuxConfig GObject wrapping a Ghostty config (copied)
   control.zig                 control socket server + command registry
   control/commands.zig        one line per feature that registers commands
@@ -361,7 +363,7 @@ connection: `{"cmd":"dump","id":1}` → `{"id":1,"ok":true,"result":…}` or
 | `selection` | | selected text or null |
 | `wait` | `contains`, `timeout_ms` (5000) | answers when the focused pane's visible text contains the string |
 | `resize` | `width`, `height` | sets the window's size (floating in sway, so it applies) |
-| `theme` | `scheme` dark\|light | switches the terminal colours of every pane |
+| `theme` | `scheme` dark\|light\|gtk | switches the colour mode (palette, stylesheets, the terminal colours of every pane); `gtk` reads the GTK theme again; `dump` → `scheme`, `palette` |
 | `clipboard-sync` | | runs `iface.hooks.clipboardSync` for the focused pane's connection (what the chrome does on window focus) |
 | `focus` | `value` (bool) | focuses the focused pane, or clears the window's focus (unfocused cursor) |
 | `shown` | `value` (bool) | `setShown` on the focused pane; `dump` → `visible` |
@@ -591,8 +593,23 @@ connects signals, adds controllers — `TerminalPane.init` is the model).
 No `.blp`, no `.ui`, no gresource of ours. Static assets are compiled in
 with `@embedFile` (CSS today; fonts/icons the same way).
 
+Colours and themes: the shell has its own look and does not follow the
+GTK theme's widget styles. The pane title bar is drawn in code
+(`workspace/frame.zig`: 25 px, whatever the theme), and every stylesheet
+of the shell is installed above the user's `~/.config/gtk-4.0/gtk.css`
+(`palette.priority_fixed`): a stylesheet at USER priority wins over one
+at APPLICATION whatever the selectors, and a theme installed there (one
+`* { padding: 0 }` is enough) reshaped the pills, the ✕ buttons and the
+file browser. So set every measure a widget of yours depends on
+(padding, margin, min-width, min-height), as `chrome.css` does for the
+header bar: what you leave out is the theme's to decide. What
+is drawn in code takes its colours from `palette.current()`, never from a
+literal: the `gtk` colour mode replaces them with the theme's named
+colours, and `palette.css` does the same for the stylesheets (add a rule
+there for every colour a new stylesheet sets).
+
 Styling: `src/apprt/webmux/style.css` is embedded and installed once for
-the display at application priority. Give a widget a CSS name in
+the display (at `palette.priority_fixed`, see above). Give a widget a CSS name in
 `Class.init` (`setCssName`) or classes (`widget.addCssClass`), and add
 rules to `style.css`, or keep your area's own `.css`: add one
 `@embedFile` line to the `stylesheets` array at the top of

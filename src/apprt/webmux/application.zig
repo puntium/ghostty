@@ -29,6 +29,7 @@ const Window = @import("window.zig").Window;
 const TerminalPane = @import("pane.zig").TerminalPane;
 const ext = @import("ext.zig");
 const termconfig = @import("config.zig");
+const palette = @import("palette.zig");
 const control = @import("control.zig");
 const chrome = @import("chrome/hub.zig");
 const dev = @import("dev.zig");
@@ -65,6 +66,8 @@ pub const Application = extern struct {
         /// The terminal configuration every new pane starts from.
         config: *ConfigObject,
         scheme: termconfig.Scheme,
+        /// `setScheme` is running.
+        setting_scheme: bool = false,
 
         /// Application-wide stylesheets (`stylesheets`), one provider each.
         css_providers: [stylesheets.len]*gtk.CssProvider,
@@ -90,7 +93,7 @@ pub const Application = extern struct {
 
         _ = glib.logSetWriterFunc(glibLogWriterFunction, null, null);
 
-        var config = try termconfig.build(alloc, .dark);
+        var config = try termconfig.build(alloc, .dark, null);
         defer config.deinit();
         logDiagnostics(&config);
 
@@ -112,7 +115,12 @@ pub const Application = extern struct {
             gtk.StyleContext.addProviderForDisplay(
                 display,
                 provider.as(gtk.StyleProvider),
-                gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+                // Above the user's stylesheet: a GTK theme installed as
+                // ~/.config/gtk-4.0/gtk.css outranks every application
+                // stylesheet whatever the selectors, and one `* { padding:
+                // 0 }` in it (common) took the padding out of everything
+                // the shell lays out.
+                palette.priority_fixed,
             );
             slot.* = provider;
         }
@@ -169,11 +177,34 @@ pub const Application = extern struct {
         return self.private().scheme;
     }
 
-    /// Switch the terminal colour scheme (Electron: Settings › theme) for
-    /// every pane, and libadwaita's light/dark to match.
+    /// Switch the colour mode (Electron: Settings › theme): the palette
+    /// everything is drawn in (palette.zig), the terminal colour scheme of
+    /// every pane, and libadwaita's light/dark to match. `gtk` reads the
+    /// GTK theme's colours as they are now; setting it again reads them
+    /// again.
     pub fn setScheme(self: *Self, scheme: termconfig.Scheme) !void {
         const priv = self.private();
-        var config = try termconfig.build(self.allocator(), scheme);
+        // Reading the theme changes style settings, whose notifications
+        // must not start this again (`themeChanged`).
+        priv.setting_scheme = true;
+        defer priv.setting_scheme = false;
+        // The theme is read as the desktop has it, not as the mode being
+        // left forced it: libadwaita's own colours follow the forced
+        // scheme, and a theme read under "light" would come out light.
+        if (scheme == .gtk) self.as(adw.Application).getStyleManager().setColorScheme(.default);
+        palette.setMode(switch (scheme) {
+            .dark => .dark,
+            .light => .light,
+            .gtk => .gtk,
+        });
+        const pal = palette.current();
+        var config = try termconfig.build(self.allocator(), scheme, .{
+            .dark = pal.dark,
+            .background = palette.hex(pal.panel),
+            .foreground = palette.hex(pal.term_text),
+            // xterm draws a translucent overlay; Ghostty wants it opaque.
+            .selection = palette.hex(palette.composite(palette.withAlpha(pal.accent, 0.35), pal.panel)),
+        });
         defer config.deinit();
         priv.scheme = scheme;
         self.applyStyleScheme();
@@ -187,7 +218,16 @@ pub const Application = extern struct {
         style.setColorScheme(switch (self.private().scheme) {
             .dark => .force_dark,
             .light => .force_light,
+            // Whichever the theme's background makes it.
+            .gtk => if (palette.current().dark) .force_dark else .force_light,
         });
+    }
+
+    /// The GTK theme changed under the `gtk` colour mode: read it again.
+    fn themeChanged(_: *gtk.Settings, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
+        const priv = self.private();
+        if (priv.scheme != .gtk or priv.setting_scheme) return;
+        self.setScheme(.gtk) catch |err| log.warn("could not follow the theme change: {t}", .{err});
     }
 
     /// The window that has (or last had) focus, else any window.
@@ -469,6 +509,13 @@ pub const Application = extern struct {
         if (glib.getPrgname() == null) glib.setPrgname("webmux-gtk");
 
         self.applyStyleScheme();
+        // The title bar's stylesheet, in the palette of the mode at start.
+        palette.refresh();
+        // Not gtk-application-prefer-dark-theme: libadwaita sets that one
+        // itself whenever the scheme is forced, as `setScheme` does.
+        if (gtk.Settings.getDefault()) |settings| {
+            _ = gobject.Object.signals.notify.connect(settings, *Self, themeChanged, self, .{ .detail = "gtk-theme-name" });
+        }
 
         // Application actions. Window actions live in window.zig.
         const actions = [_]ext.actions.Action(Self){

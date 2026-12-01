@@ -1,6 +1,7 @@
 /* The workspace strip and its pane chrome (workspace/*.zig), after
    electron/ui/index.html (#layout, .column, .pane, .pane-bar, .divider,
-   .strip-ghost). Dark is the default; light overrides the same rules.
+   .strip-ghost). Dark is the default; light overrides the same rules, and
+   in the `gtk` colour mode palette.css overrides either with the theme's.
    Colours: --bg #16161e, --panel #1f1f2b, --border #34344a, --text
    #c8c8d8, --accent #7aa2f7, --accent-yellow #e0af68, --danger #f7768e,
    --raise rgba(255,255,255,.03), --yellow-tint rgba(224,175,104,.22). The
@@ -19,8 +20,8 @@ workspace-strip > .workspace-message {
 
 /* No background-color: frame.zig draws the panel colour itself, and only
    where the pane does not paint its own (a terminal does). The colours
-   here have twins in frame.zig (panelColor, stripColor, borderColor,
-   accentColor), which redraws the corners over the pane's content. */
+   here have twins in palette.zig (dark_palette, light_palette), from which
+   frame.zig redraws the corners over the pane's content. */
 pane-frame {
   border: 1px solid #34344a;
   border-radius: 8px;
@@ -33,47 +34,9 @@ pane-frame.focused {
   box-shadow: 0 0 0 1px #7aa2f7;
 }
 
-pane-frame > .pane-bar {
-  padding: 3px 6px;
-  font-size: 12px;
-  background-color: rgba(255, 255, 255, 0.03);
-  border-bottom: 1px solid #34344a;
-}
-
-pane-frame.focused > .pane-bar {
-  background-color: rgba(224, 175, 104, 0.22);
-  color: #e0af68;
-  font-weight: 600;
-}
-
-pane-frame > .pane-bar > .pane-icon {
-  opacity: 0.55;
-  margin-left: 4px;
-}
-
-pane-frame > .pane-bar > .pane-label {
-  padding: 2px 0;
-}
-
-pane-frame > .pane-bar > button.pane-close {
-  background: none;
-  border: none;
-  box-shadow: none;
-  outline: none;
-  color: inherit;
-  font-size: 10px;
-  font-weight: normal;
-  opacity: 0.5;
-  padding: 0 4px;
-  margin: 0;
-  min-height: 0;
-  min-width: 0;
-}
-
-pane-frame > .pane-bar > button.pane-close:hover {
-  opacity: 1;
-  color: #f7768e;
-}
+/* The title bar is not styled here: frame.zig draws it (fixed measures,
+   the palette's colours), so that no GTK theme reshapes it; its label is
+   styled by palette.zig above the user's stylesheet. */
 
 pane-frame > .pane-placeholder {
   color: #c8c8d8;
@@ -128,17 +91,6 @@ workspace-strip.light pane-frame {
 workspace-strip.light pane-frame.focused {
   border-color: #2e7de9;
   box-shadow: 0 0 0 1px #2e7de9;
-}
-workspace-strip.light pane-frame > .pane-bar {
-  background-color: rgba(0, 0, 0, 0.03);
-  border-bottom-color: #c4c8d8;
-}
-workspace-strip.light pane-frame.focused > .pane-bar {
-  background-color: rgba(140, 108, 62, 0.18);
-  color: #8c6c3e;
-}
-workspace-strip.light pane-frame > .pane-bar > button.pane-close:hover {
-  color: #c8283f;
 }
 workspace-strip.light .wm-divider,
 workspace-strip.light .strip-ghost.divider-ghost {

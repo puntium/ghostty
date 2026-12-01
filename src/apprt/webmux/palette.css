@@ -1,0 +1,101 @@
+/* The `gtk` colour mode (palette.zig): the GTK theme's colours over the
+   application's stylesheets, which stay loaded underneath with whichever
+   half (dark, or `.light`) matches the theme. palette.zig puts the
+   `webmux_*` colours in front of this file and loads it above every other
+   stylesheet, only while the mode is on. Every rule here
+   names a colour another stylesheet sets; the selectors repeat that
+   stylesheet's, with `.light` variants where it has them, so that these
+   win in both halves. */
+
+/* --- the window and the strip (chrome.css, workspace/style.css) -------- */
+window.wm-main, .wm-frame, .wm-hostview,
+window.wm-main.wm-light, window.wm-light .wm-frame, window.wm-light .wm-hostview {
+  background-color: @webmux_bg;
+}
+.wm-placeholder, window.wm-light .wm-placeholder { color: alpha(@webmux_text, 0.6); }
+
+workspace-strip, workspace-strip.light {
+  background-color: @webmux_bg;
+  color: @webmux_text;
+}
+workspace-strip > .workspace-message,
+workspace-strip.light > .workspace-message,
+workspace-strip pane-frame > .pane-placeholder,
+workspace-strip.light pane-frame > .pane-placeholder {
+  color: @webmux_text;
+}
+workspace-strip pane-frame, workspace-strip.light pane-frame {
+  border-color: @webmux_border;
+  color: @webmux_text;
+}
+workspace-strip pane-frame.focused, workspace-strip.light pane-frame.focused {
+  border-color: @webmux_accent;
+  box-shadow: 0 0 0 1px @webmux_accent;
+}
+workspace-strip .wm-divider, workspace-strip.light .wm-divider,
+workspace-strip .strip-ghost.divider-ghost, workspace-strip.light .strip-ghost.divider-ghost {
+  background-color: @webmux_border;
+}
+workspace-strip .wm-divider:hover, workspace-strip.light .wm-divider:hover,
+workspace-strip .wm-divider.dragging, workspace-strip.light .wm-divider.dragging {
+  background-color: @webmux_accent;
+}
+workspace-strip .strip-ghost.pane-ghost, workspace-strip.light .strip-ghost.pane-ghost {
+  background-color: @webmux_panel;
+  border-color: @webmux_border;
+}
+workspace-strip .strip-ghost.pane-ghost.focused, workspace-strip.light .strip-ghost.pane-ghost.focused {
+  border-color: @webmux_accent;
+  box-shadow: 0 0 0 1px @webmux_accent;
+}
+
+/* --- the terminal's scrollbar (terminal/terminal.css) ------------------- */
+terminal-pane .webmux-terminal-scrollbar-column,
+terminal-pane.light .webmux-terminal-scrollbar-column {
+  background-color: @webmux_panel;
+}
+terminal-pane scrollbar.webmux-terminal-scrollbar > range > trough > slider,
+terminal-pane.light scrollbar.webmux-terminal-scrollbar > range > trough > slider {
+  background-color: alpha(@webmux_text, 0.24);
+}
+terminal-pane scrollbar.webmux-terminal-scrollbar > range > trough > slider:hover,
+terminal-pane scrollbar.webmux-terminal-scrollbar > range > trough > slider:active,
+terminal-pane.light scrollbar.webmux-terminal-scrollbar > range > trough > slider:hover,
+terminal-pane.light scrollbar.webmux-terminal-scrollbar > range > trough > slider:active {
+  background-color: alpha(@webmux_text, 0.42);
+}
+
+/* --- the file browser (files/files.css: its colours are variables) ------ */
+filesbrowser, filesbrowser.light {
+  --panel: @webmux_panel;
+  --border: @webmux_border;
+  --text: @webmux_text;
+  --accent: @webmux_accent;
+  --raise: alpha(@webmux_text, 0.04);
+  --raise-strong: alpha(@webmux_text, 0.1);
+  --hover: alpha(@webmux_text, 0.06);
+  --accent-tint: alpha(@webmux_accent, 0.15);
+  --accent-tint-faint: alpha(@webmux_accent, 0.07);
+  --selection-bg: alpha(@webmux_accent, 0.3);
+  --selection-fg: @webmux_text;
+}
+
+/* --- the header's pills and status dots (chrome/chrome.css) ------------- */
+.wm-pill.connected, window.wm-light .wm-pill.connected { background-color: alpha(@webmux_ok, 0.16); border-color: alpha(@webmux_ok, 0.38); }
+.wm-pill.connected.active, window.wm-light .wm-pill.connected.active { background-color: alpha(@webmux_ok, 0.32); border-color: alpha(@webmux_ok, 0.9); }
+.wm-pill.connecting, .wm-pill.degraded,
+window.wm-light .wm-pill.connecting, window.wm-light .wm-pill.degraded { background-color: alpha(@webmux_warn, 0.16); border-color: alpha(@webmux_warn, 0.38); }
+.wm-pill.connecting.active, .wm-pill.degraded.active,
+window.wm-light .wm-pill.connecting.active, window.wm-light .wm-pill.degraded.active { background-color: alpha(@webmux_warn, 0.32); border-color: alpha(@webmux_warn, 0.9); }
+.wm-pill.retry, .wm-pill.failed,
+window.wm-light .wm-pill.retry, window.wm-light .wm-pill.failed { background-color: alpha(@webmux_danger, 0.15); border-color: alpha(@webmux_danger, 0.38); }
+.wm-pill.retry.active, .wm-pill.failed.active,
+window.wm-light .wm-pill.retry.active, window.wm-light .wm-pill.failed.active { background-color: alpha(@webmux_danger, 0.3); border-color: alpha(@webmux_danger, 0.9); }
+.wm-pill.drop-before, window.wm-light .wm-pill.drop-before { box-shadow: -4px 0 0 -1px @webmux_accent; }
+.wm-pill.drop-after, window.wm-light .wm-pill.drop-after { box-shadow: 4px 0 0 -1px @webmux_accent; }
+.wm-dot.connecting, .wm-dot.degraded,
+window.wm-light .wm-dot.connecting, window.wm-light .wm-dot.degraded { background-color: @webmux_warn; }
+.wm-dot.retry, .wm-dot.failed,
+window.wm-light .wm-dot.retry, window.wm-light .wm-dot.failed { background-color: @webmux_danger; }
+.wm-dot.connected, window.wm-light .wm-dot.connected { background-color: @webmux_ok; }
+.wm-pill.active button.wm-x:hover, window.wm-light .wm-pill.active button.wm-x:hover { color: @webmux_danger; }

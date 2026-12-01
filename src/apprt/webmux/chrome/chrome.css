@@ -8,8 +8,39 @@ window.wm-main, .wm-frame { background-color: #16161e; }
 
 /* --- header bar (W-10…W-17) --------------------------------------------
    An AdwHeaderBar with libadwaita's own look (deviation 66): its colours,
-   spacing, flat icon buttons and window controls. Only the pills and the
-   Connections button's "you are here" state are ours. */
+   flat icon buttons and window controls. The pills and the Connections
+   button's "you are here" state are ours, and so are the bar's measures,
+   which are libadwaita's written out: a GTK theme may colour the bar but
+   not change its height or its buttons' padding (41 px of content in 6 px
+   of padding, 34 px square icon buttons). */
+headerbar.wm-header {
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+}
+headerbar.wm-header > windowhandle > box {
+  min-height: 41px;
+  padding: 6px;
+  margin: 0;
+}
+headerbar.wm-header > windowhandle > box > box.start,
+headerbar.wm-header > windowhandle > box > box.end {
+  border-spacing: 6px;
+  margin: 0;
+  padding: 0;
+}
+headerbar.wm-header button.wm-newterm,
+headerbar.wm-header button.wm-newfiles,
+headerbar.wm-header button.wm-settings,
+headerbar.wm-header button.wm-connections,
+headerbar.wm-header menubutton.wm-menubutton > button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 5px;
+  margin: 0;
+}
+headerbar.wm-header menubutton.wm-menubutton { margin: 0; padding: 0; }
+
 headerbar.wm-header button.wm-connections.active {
   background-color: alpha(currentColor, 0.15);
 }
@@ -29,7 +60,7 @@ headerbar.wm-header button.wm-connections.active {
 }
 .wm-pill:hover { opacity: 1; }
 .wm-pill.active { opacity: 1; border-width: 1px; }
-.wm-pill-name { font-size: 10px; font-weight: 500; }
+.wm-pill-name { font-size: 10px; font-weight: 500; padding: 0; margin: 0; min-height: 0; }
 .wm-pill.active .wm-pill-name { font-weight: 600; }
 host-minimap { margin-top: 1px; }
 .wm-pill.connected { background-color: alpha(#9ece6a, 0.16); border-color: alpha(#9ece6a, 0.35); }
@@ -57,10 +88,14 @@ host-minimap { margin-top: 1px; }
 .wm-dot.connected { background-color: #9ece6a; }
 .wm-dot.degraded { background-color: #e0af68; }
 
+/* The ✕ belongs to the host in front: on any other pill a click is a
+   switch to that host, wherever on the pill it lands (header.zig
+   `clickPillX`), so the ✕ is not shown or targeted there. */
 button.wm-x {
   background: none;
   border: none;
   box-shadow: none;
+  outline: none;
   color: inherit;
   font-size: 9px;
   font-weight: normal;
@@ -70,8 +105,8 @@ button.wm-x {
   min-height: 0;
   opacity: 0;
 }
-.wm-pill:hover button.wm-x { opacity: 0.55; }
-button.wm-x:hover { opacity: 1; color: #f7768e; }
+.wm-pill.active:hover button.wm-x { opacity: 0.55; }
+.wm-pill.active button.wm-x:hover { opacity: 1; color: #f7768e; }
 
 /* --- host views ------------------------------------------------------ */
 .wm-hostview { background-color: #16161e; }
@@ -90,4 +125,4 @@ window.wm-light .wm-pill.drop-before { box-shadow: -4px 0 0 -1px #2e7de9; }
 window.wm-light .wm-pill.drop-after { box-shadow: 4px 0 0 -1px #2e7de9; }
 window.wm-light .wm-dot.connecting, window.wm-light .wm-dot.degraded { background-color: #8c6c3e; }
 window.wm-light .wm-dot.retry, window.wm-light .wm-dot.failed { background-color: #c8283f; }
-window.wm-light button.wm-x:hover { color: #c8283f; }
+window.wm-light .wm-pill.active button.wm-x:hover { color: #c8283f; }

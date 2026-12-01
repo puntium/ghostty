@@ -3,6 +3,14 @@
 //! the 1 px border and 8 px corners, the focus ring, and the unfocused
 //! fade. The pane widget is the frame's body and is never drawn into.
 //!
+//! The title bar is drawn here, to fixed measures (`bar`) and in the
+//! palette's colours (palette.zig), and takes its clicks, hover and
+//! tooltips here too: it is no GtkBox with a GtkButton in it, so a GTK
+//! theme's idea of a button or of a box's padding does not reach it and a
+//! pane is the same height under every theme. Only the title is a widget
+//! (a GtkLabel, for its text layout); a stylesheet above the user's resets
+//! it (`palette.title_css`).
+//!
 //! Drawing is arranged so that every pixel of a pane is touched as few
 //! times as possible, which is what a large display on an integrated GPU
 //! needs (WEBMUX.md › Performance):
@@ -29,7 +37,6 @@
 //!     every repaint (the reason the Electron client replaced its CSS
 //!     filter with an overlay).
 const std = @import("std");
-const adw = @import("adw");
 const gdk = @import("gdk");
 const glib = @import("glib");
 const gobject = @import("gobject");
@@ -40,40 +47,66 @@ const files_title = @import("../files/title.zig");
 
 const Common = @import("../class.zig").Common;
 const iface = @import("../iface.zig");
+const palette = @import("../palette.zig");
 const anim = @import("anim.zig");
 const layout = @import("../../../webmux/layout.zig");
 const Workspace = @import("workspace.zig").Workspace;
 
 pub const Kind = layout.Kind;
 
-/// `--panel` in both schemes (index.html :root / [data-theme=light]).
-pub fn panelColor(dark: bool) gdk.RGBA {
-    return if (dark) rgb(0x1f, 0x1f, 0x2b) else rgb(0xf4, 0xf5, 0xf9);
+/// `--panel` (index.html :root / [data-theme=light]), or the theme's.
+pub fn panelColor() gdk.RGBA {
+    return palette.current().panel;
 }
 
-pub fn rgb(r: u8, g: u8, b: u8) gdk.RGBA {
-    return .{ .f_red = @as(f32, @floatFromInt(r)) / 255, .f_green = @as(f32, @floatFromInt(g)) / 255, .f_blue = @as(f32, @floatFromInt(b)) / 255, .f_alpha = 1 };
-}
+pub const rgb = palette.rgb;
 
+/// Whether the palette in use is a dark one (which half of the
+/// stylesheets applies).
 pub fn isDark() bool {
-    return adw.StyleManager.getDefault().getDark() != 0;
+    return palette.current().dark;
 }
 
-/// `--bg` in both schemes: what shows between panes (style.css
-/// workspace-strip).
-pub fn stripColor(dark: bool) gdk.RGBA {
-    return if (dark) rgb(0x16, 0x16, 0x1e) else rgb(0xdf, 0xe1, 0xe8);
+/// `--bg`: what shows between panes (style.css workspace-strip).
+pub fn stripColor() gdk.RGBA {
+    return palette.current().bg;
 }
 
-/// `--border` in both schemes (style.css pane-frame).
-pub fn borderColor(dark: bool) gdk.RGBA {
-    return if (dark) rgb(0x34, 0x34, 0x4a) else rgb(0xc4, 0xc8, 0xd8);
-}
+/// The measures of the title bar, CSS px (index.html `.pane-bar`: padding
+/// 3px 6px, a 12 px title with 2 px above and below, a 1 px line under it;
+/// 25 with the default UI font, and now with any).
+pub const bar = struct {
+    /// The bar with its bottom line.
+    pub const height: c_int = 25;
+    pub const line: f32 = 1;
+    pub const pad_x: f32 = 6;
+    pub const gap: f32 = 4;
+    /// The type icon: 11 px, 4 px in from the padding.
+    pub const icon: f32 = 11;
+    pub const icon_margin: f32 = 4;
+    /// The ✕: a 7 px cross in an 18 px square that takes the click.
+    pub const close_box: f32 = 18;
+    pub const close_glyph: f32 = 7;
 
-/// `--accent` in both schemes (style.css pane-frame.focused).
-pub fn accentColor(dark: bool) gdk.RGBA {
-    return if (dark) rgb(0x7a, 0xa2, 0xf7) else rgb(0x2e, 0x7d, 0xe9);
-}
+    pub fn labelX() f32 {
+        return pad_x + icon_margin + icon + gap;
+    }
+
+    /// The ✕'s square in a frame `width` wide.
+    pub fn closeRect(width: f32) graphene.Rect {
+        const h: f32 = @floatFromInt(height - 1);
+        return .{
+            .f_origin = .{ .f_x = width - pad_x - close_box, .f_y = (h - close_box) / 2 },
+            .f_size = .{ .f_width = close_box, .f_height = close_box },
+        };
+    }
+
+    pub fn inClose(width: f32, x: f64, y: f64) bool {
+        const r = closeRect(width);
+        return x >= r.f_origin.f_x and x < r.f_origin.f_x + r.f_size.f_width and
+            y >= r.f_origin.f_y and y < r.f_origin.f_y + r.f_size.f_height;
+    }
+};
 
 /// The unfocused fade at strength `k` (0…1) as one affine map per colour
 /// channel: `out = scale * in + add`.
@@ -81,9 +114,9 @@ pub const Fade = struct {
     scale: f32 = 1,
     add: [3]f32 = .{ 0, 0, 0 },
 
-    pub fn of(k: f64, dark: bool) Fade {
+    pub fn of(k: f64) Fade {
         if (k <= 0.0005) return .{};
-        const panel = panelColor(dark);
+        const panel = panelColor();
         const mix: f32 = @floatCast(0.375 * k);
         return .{
             .scale = @floatCast((1 - 0.375 * k) * (1 - 0.7 * k)),
@@ -139,10 +172,15 @@ pub const PaneFrame = extern struct {
         owner: ?*Workspace = null,
         id: [:0]u8 = undefined,
         kind: Kind = .terminal,
-        bar: *gtk.Box = undefined,
-        icon: *gtk.Widget = undefined,
+        /// The title: the one widget of the bar (see the top comment).
         label: *gtk.Label = undefined,
-        close: *gtk.Button = undefined,
+        /// The ✕'s square: nothing is drawn by it (the frame draws the
+        /// ✕); it gives that spot the hand cursor and its tooltip.
+        close_area: *gtk.Widget = undefined,
+        /// The pointer is over the ✕.
+        close_hover: bool = false,
+        /// The press that is down began on the ✕.
+        close_armed: bool = false,
         body: ?*gtk.Widget = null,
         /// The pane behind the body, if it is one (not a placeholder).
         pane: ?iface.Pane = null,
@@ -178,12 +216,7 @@ pub const PaneFrame = extern struct {
         priv.id = std.heap.c_allocator.dupeSentinel(u8, pane_id, 0) catch @panic("OOM");
         priv.kind = kind;
         priv.label.setText(priv.id.ptr);
-        const bar_tip: [:0]const u8 = if (kind == .files) "file browser" else blk: {
-            var buf: [256]u8 = undefined;
-            break :blk std.fmt.bufPrintSentinel(&buf, "session {s}", .{pane_id}, 0) catch "session";
-        };
-        priv.bar.as(gtk.Widget).setTooltipText(bar_tip.ptr);
-        priv.close.as(gtk.Widget).setTooltipText(if (kind == .files) "Close" else "Kill session");
+        priv.close_area.setTooltipText(if (kind == .files) "Close" else "Kill session");
         return self;
     }
 
@@ -289,7 +322,7 @@ pub const PaneFrame = extern struct {
     fn applyFade(self: *Self) ?graphene.Rect {
         const priv = self.private();
         const pane = priv.pane orelse return null;
-        const f = Fade.of(priv.fade_now, isDark());
+        const f = Fade.of(priv.fade_now);
         const own = pane.fade(f.scale, f.add) orelse return null;
         return .{
             .f_origin = .{ .f_x = @floatCast(own.x), .f_y = @floatCast(own.y + @as(f64, @floatFromInt(priv.bar_height))) },
@@ -354,18 +387,68 @@ pub const PaneFrame = extern struct {
         owner.paneClicked(self.id());
     }
 
-    /// A click on the bar (not ✕) moves keyboard focus into the content.
-    fn barReleased(_: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self) callconv(.c) void {
-        self.barClicked();
+    fn inBar(self: *Self, y: f64) bool {
+        return y >= 0 and y < @as(f64, @floatFromInt(self.private().bar_height));
+    }
+
+    fn overClose(self: *Self, x: f64, y: f64) bool {
+        return self.inBar(y) and bar.inClose(@floatFromInt(self.as(gtk.Widget).getWidth()), x, y);
+    }
+
+    fn barPressed(_: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) callconv(.c) void {
+        self.private().close_armed = self.overClose(x, y);
+    }
+
+    /// A click on the bar moves keyboard focus into the content; one that
+    /// began and ended on the ✕ closes the pane instead (as a button: a
+    /// press dragged off it does nothing).
+    fn barReleased(_: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) callconv(.c) void {
+        const priv = self.private();
+        const armed = priv.close_armed;
+        priv.close_armed = false;
+        if (!self.inBar(y)) return;
+        if (self.overClose(x, y)) {
+            if (armed) self.closeButton();
+        } else if (!armed) {
+            self.barClicked();
+        }
+    }
+
+    fn setCloseHover(self: *Self, hover: bool) void {
+        const priv = self.private();
+        if (priv.close_hover == hover) return;
+        priv.close_hover = hover;
+        self.as(gtk.Widget).queueDraw();
+    }
+
+    fn onMotion(_: *gtk.EventControllerMotion, x: f64, y: f64, self: *Self) callconv(.c) void {
+        self.setCloseHover(self.private().owner != null and self.overClose(x, y));
+    }
+
+    fn onLeave(_: *gtk.EventControllerMotion, self: *Self) callconv(.c) void {
+        self.setCloseHover(false);
+    }
+
+    /// The bar's tooltip names the pane (a file browser's title carries
+    /// its own, the full path, and the ✕ its own too).
+    fn onQueryTooltip(_: *gtk.Widget, x: c_int, y: c_int, _: c_int, tip: *gtk.Tooltip, self: *Self) callconv(.c) c_int {
+        const priv = self.private();
+        const fx: f64 = @floatFromInt(x);
+        const fy: f64 = @floatFromInt(y);
+        if (!self.inBar(fy) or self.overClose(fx, fy)) return 0;
+        if (priv.kind == .files) {
+            tip.setText("file browser");
+            return 1;
+        }
+        var buf: [256]u8 = undefined;
+        const text = std.fmt.bufPrintSentinel(&buf, "session {s}", .{priv.id}, 0) catch "session";
+        tip.setText(text.ptr);
+        return 1;
     }
 
     pub fn barClicked(self: *Self) void {
         const owner = self.private().owner orelse return;
         owner.paneBarClicked(self.id());
-    }
-
-    fn closeClicked(_: *gtk.Button, self: *Self) callconv(.c) void {
-        self.closeButton();
     }
 
     pub fn closeButton(self: *Self) void {
@@ -380,11 +463,14 @@ pub const PaneFrame = extern struct {
         const files: [:0]const u8 = "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
     };
 
+    /// The colour the bar's text and glyphs are drawn in.
+    fn barColor(self: *Self) gdk.RGBA {
+        const p = palette.current();
+        return if (self.private().focused) p.title_focus else p.text;
+    }
+
     fn drawIcon(self: *Self, snap: *gtk.Snapshot) void {
         const priv = self.private();
-        const icon = priv.icon;
-        var b: graphene.Rect = undefined;
-        if (icon.computeBounds(self.as(gtk.Widget), &b) == 0) return;
         const path = gsk.Path.parse(switch (priv.kind) {
             .terminal => icon_paths.terminal,
             .files => icon_paths.files,
@@ -394,16 +480,54 @@ pub const PaneFrame = extern struct {
         defer stroke.free();
         stroke.setLineCap(.round);
         stroke.setLineJoin(.round);
-        var color: gdk.RGBA = undefined;
-        priv.label.as(gtk.Widget).getColor(&color);
-        color.f_alpha *= 0.55;
-        const size = @min(b.f_size.f_width, b.f_size.f_height);
+        const color = palette.withAlpha(self.barColor(), 0.55);
+        const size = bar.icon;
         snap.save();
-        var o: graphene.Point = .{ .f_x = b.f_origin.f_x + (b.f_size.f_width - size) / 2, .f_y = b.f_origin.f_y + (b.f_size.f_height - size) / 2 };
+        var o: graphene.Point = .{ .f_x = bar.pad_x + bar.icon_margin, .f_y = (@as(f32, @floatFromInt(bar.height - 1)) - size) / 2 };
         snap.translate(&o);
         snap.scale(size / 24, size / 24);
         snap.appendStroke(path, stroke, &color);
         snap.restore();
+    }
+
+    /// The ✕: two strokes, half faded; the danger colour under the pointer.
+    fn drawClose(self: *Self, snap: *gtk.Snapshot, width: f32) void {
+        const priv = self.private();
+        const r = bar.closeRect(width);
+        if (r.f_origin.f_x < bar.labelX()) return; // no room: a sliver of a pane
+        const path = gsk.Path.parse("M 0 0 L 1 1 M 1 0 L 0 1") orelse return;
+        defer path.unref();
+        const g = bar.close_glyph;
+        const stroke = gsk.Stroke.new(1.2 / g);
+        defer stroke.free();
+        stroke.setLineCap(.round);
+        const color = if (priv.close_hover) palette.current().danger else palette.withAlpha(self.barColor(), 0.5);
+        snap.save();
+        var o: graphene.Point = .{
+            .f_x = r.f_origin.f_x + (r.f_size.f_width - g) / 2,
+            .f_y = r.f_origin.f_y + (r.f_size.f_height - g) / 2,
+        };
+        snap.translate(&o);
+        snap.scale(g, g);
+        snap.appendStroke(path, stroke, &color);
+        snap.restore();
+    }
+
+    /// The bar's own background over the panel colour (`--raise`, or the
+    /// focused pane's tint) and the line under it.
+    fn drawBar(self: *Self, snap: *gtk.Snapshot, width: f32) void {
+        const priv = self.private();
+        const p = palette.current();
+        const bh: f32 = @floatFromInt(priv.bar_height);
+        const line = @min(bar.line, bh);
+        const tint: gdk.RGBA = if (priv.focused)
+            palette.withAlpha(p.title_focus, if (p.dark) 0.22 else 0.18)
+        else if (p.dark)
+            .{ .f_red = 1, .f_green = 1, .f_blue = 1, .f_alpha = 0.03 }
+        else
+            .{ .f_red = 0, .f_green = 0, .f_blue = 0, .f_alpha = 0.03 };
+        appendRect(snap, &tint, .{ .f_origin = .{ .f_x = 0, .f_y = 0 }, .f_size = .{ .f_width = width, .f_height = bh - line } });
+        appendRect(snap, &p.border, .{ .f_origin = .{ .f_x = 0, .f_y = bh - line }, .f_size = .{ .f_width = width, .f_height = line } });
     }
 
     // --- layout and drawing ----------------------------------------------
@@ -426,16 +550,37 @@ pub const PaneFrame = extern struct {
 
     fn sizeAllocate(self: *Self, width: c_int, height: c_int, _: c_int) callconv(.c) void {
         const priv = self.private();
-        const bar = priv.bar.as(gtk.Widget);
-        var bmin: c_int = 0;
-        var bnat: c_int = 0;
-        bar.measure(.vertical, width, &bmin, &bnat, null, null);
-        var wmin: c_int = 0;
-        bar.measure(.horizontal, -1, &wmin, null, null, null);
-        const bh = @min(bnat, height);
+        const bh = @min(bar.height, height);
         priv.bar_height = bh;
-        bar.allocate(@max(width, wmin), bh, -1, null);
-        var overflows = wmin > width;
+        // The title: between the icon and the ✕, centred on the bar above
+        // its line. Its minimum size is honoured (GTK insists) and
+        // clipped where the frame is smaller.
+        const lbl = priv.label.as(gtk.Widget);
+        var lw_min: c_int = 0;
+        lbl.measure(.horizontal, -1, &lw_min, null, null, null);
+        var lh_min: c_int = 0;
+        lbl.measure(.vertical, -1, &lh_min, null, null, null);
+        const label_x: c_int = @intFromFloat(bar.labelX());
+        const right: c_int = @intFromFloat(bar.pad_x + bar.close_box + bar.gap);
+        const lw_room = width - label_x - right;
+        const lh_room = bar.height - 1;
+        const lw = @max(lw_room, lw_min);
+        const lh = @max(lh_room, lh_min);
+        var lp: graphene.Point = .{ .f_x = @floatFromInt(label_x), .f_y = @floatFromInt(@divFloor(lh_room - lh, 2)) };
+        lbl.allocate(lw, lh, -1, gsk.Transform.translate(null, &lp));
+        var overflows = lw > lw_room or lh > lh_room or bh < bar.height;
+        const cr = bar.closeRect(@floatFromInt(width));
+        var cp: graphene.Point = cr.f_origin;
+        var cw_min: c_int = 0;
+        priv.close_area.measure(.horizontal, -1, &cw_min, null, null, null);
+        var ch_min: c_int = 0;
+        priv.close_area.measure(.vertical, -1, &ch_min, null, null, null);
+        priv.close_area.allocate(
+            @max(cw_min, @as(c_int, @intFromFloat(cr.f_size.f_width))),
+            @max(ch_min, @as(c_int, @intFromFloat(cr.f_size.f_height))),
+            -1,
+            gsk.Transform.translate(null, &cp),
+        );
         // A file browser's title is re-fitted when its label changes width
         // (outside the allocation: fitting changes the label's text).
         if (priv.full_title != null and priv.fit_idle == 0 and priv.label.as(gtk.Widget).getWidth() != priv.fit_width) {
@@ -457,7 +602,6 @@ pub const PaneFrame = extern struct {
     fn snapshot(self: *Self, snap: *gtk.Snapshot) callconv(.c) void {
         const w = self.as(gtk.Widget);
         const priv = self.private();
-        const dark = isDark();
         const width: f32 = @floatFromInt(w.getWidth());
         const height: f32 = @floatFromInt(w.getHeight());
         const bar_h: f32 = @floatFromInt(priv.bar_height);
@@ -474,8 +618,8 @@ pub const PaneFrame = extern struct {
         // The panel colour: behind the bar, and behind whatever of the
         // body the pane does not cover with pixels of its own (for a
         // terminal that leaves its scrollbar column).
-        const panel = panelColor(dark);
-        const fade = Fade.of(priv.fade_now, dark);
+        const panel = panelColor();
+        const fade = Fade.of(priv.fade_now);
         const own: ?graphene.Rect = if (priv.body != null) self.applyFade() else null;
         if (own) |o| {
             snap.appendColor(&panel, &.{ .f_origin = .{ .f_x = 0, .f_y = 0 }, .f_size = .{ .f_width = width, .f_height = @min(bar_h, height) } });
@@ -484,8 +628,14 @@ pub const PaneFrame = extern struct {
             snap.appendColor(&panel, &.{ .f_origin = .{ .f_x = 0, .f_y = 0 }, .f_size = .{ .f_width = width, .f_height = height } });
         }
 
-        w.snapshotChild(priv.bar.as(gtk.Widget), snap);
+        // The bar, clipped to itself: a title taller than the bar (a huge
+        // UI font) must not reach into the pane.
+        snap.pushClip(&.{ .f_origin = .{ .f_x = 0, .f_y = 0 }, .f_size = .{ .f_width = width, .f_height = bar_h } });
+        self.drawBar(snap, width);
+        w.snapshotChild(priv.label.as(gtk.Widget), snap);
         self.drawIcon(snap);
+        self.drawClose(snap, width);
+        snap.pop();
         if (priv.body) |b| {
             w.snapshotChild(b, snap);
             // The pane fades `own` itself; a quad for the rest.
@@ -496,7 +646,7 @@ pub const PaneFrame = extern struct {
             }
         }
         if (clip) snap.pop();
-        self.drawCorners(snap, dark);
+        self.drawCorners(snap);
     }
 
     /// What is left of `outer` around `inner`: the bands above and below
@@ -527,7 +677,7 @@ pub const PaneFrame = extern struct {
     /// the strip's background outside the border's arc, the focus ring's
     /// arc (which that just covered) and the border's own arc (which the
     /// content covered).
-    fn drawCorners(self: *Self, snap: *gtk.Snapshot, dark: bool) void {
+    fn drawCorners(self: *Self, snap: *gtk.Snapshot) void {
         const w = self.as(gtk.Widget);
         const priv = self.private();
         const width: f32 = @floatFromInt(w.getWidth());
@@ -544,8 +694,8 @@ pub const PaneFrame = extern struct {
         if (box.f_size.f_width < 2 * radius or box.f_size.f_height < 2 * radius) return;
         var outline: gsk.RoundedRect = undefined;
         _ = outline.initFromRect(&box, radius);
-        const strip = stripColor(dark);
-        const edge = if (priv.focused) accentColor(dark) else borderColor(dark);
+        const strip = stripColor();
+        const edge = if (priv.focused) palette.current().accent else palette.current().border;
         const widths: [4]f32 = @splat(border);
         const colors: [4]gdk.RGBA = @splat(edge);
         const size = radius + ring;
@@ -576,42 +726,32 @@ pub const PaneFrame = extern struct {
         const w = self.as(gtk.Widget);
         w.setFocusable(0);
 
-        const bar = gtk.Box.new(.horizontal, 4);
-        bar.as(gtk.Widget).addCssClass("pane-bar");
-        priv.bar = bar;
-
-        // Drawn by the frame (drawIcon) in this box's place.
-        const icon = gtk.Box.new(.horizontal, 0).as(gtk.Widget);
-        icon.setSizeRequest(11, 11);
-        icon.addCssClass("pane-icon");
-        icon.setValign(.center);
-        priv.icon = icon;
-        bar.append(icon);
-
         const label = gtk.Label.new("");
         label.setEllipsize(.end);
         label.setXalign(0);
         label.setSingleLineMode(1);
-        label.as(gtk.Widget).setHexpand(1);
-        label.as(gtk.Widget).addCssClass("pane-label");
+        label.as(gtk.Widget).addCssClass("pane-title");
         priv.label = label;
-        bar.append(label.as(gtk.Widget));
+        label.as(gtk.Widget).setParent(w);
 
-        const close = gtk.Button.newWithLabel("✕");
-        close.as(gtk.Widget).addCssClass("pane-close");
-        close.as(gtk.Widget).setFocusable(0);
-        close.as(gtk.Widget).setFocusOnClick(0);
-        close.as(gtk.Widget).setValign(.center);
-        close.as(gtk.Widget).setCursorFromName("pointer");
-        _ = gtk.Button.signals.clicked.connect(close, *Self, closeClicked, self, .{});
-        priv.close = close;
-        bar.append(close.as(gtk.Widget));
+        const close_area = gtk.Box.new(.horizontal, 0).as(gtk.Widget);
+        close_area.setCursorFromName("pointer");
+        close_area.setParent(w);
+        priv.close_area = close_area;
 
+        // The bar's clicks, hover and tooltips (see the top comment).
         const bar_click = gtk.GestureClick.new();
+        _ = gtk.GestureClick.signals.pressed.connect(bar_click, *Self, barPressed, self, .{});
         _ = gtk.GestureClick.signals.released.connect(bar_click, *Self, barReleased, self, .{});
-        bar.as(gtk.Widget).addController(bar_click.as(gtk.EventController));
-
-        bar.as(gtk.Widget).setParent(w);
+        w.addController(bar_click.as(gtk.EventController));
+        const motion = gtk.EventControllerMotion.new();
+        _ = gtk.EventControllerMotion.signals.motion.connect(motion, *Self, onMotion, self, .{});
+        // A pointer that arrives on the ✕ enters there and has not moved yet.
+        _ = gtk.EventControllerMotion.signals.enter.connect(motion, *Self, onMotion, self, .{});
+        _ = gtk.EventControllerMotion.signals.leave.connect(motion, *Self, onLeave, self, .{});
+        w.addController(motion.as(gtk.EventController));
+        w.setHasTooltip(1);
+        _ = gtk.Widget.signals.query_tooltip.connect(w, *Self, onQueryTooltip, self, .{});
 
         const press = gtk.GestureClick.new();
         press.as(gtk.GestureSingle).setButton(0);

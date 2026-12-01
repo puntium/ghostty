@@ -3161,6 +3161,10 @@ pub const Browser = extern struct {
     /// them into the remote directory `d`, as a drop on its column does.
     pub fn pickUpload(self: *Self, d: []const u8, kind: PickKind) void {
         const priv = self.private();
+        if (!chooserAvailable()) {
+            self.status("no file chooser (GTK settings schema not installed): drop files on the column instead", .{});
+            return;
+        }
         const dialog = gtk.FileDialog.new();
         defer dialog.unref();
         const title = std.fmt.allocPrintSentinel(alloc, "Upload {s} to {s}", .{ @tagName(kind), paths.base(d) }, 0) catch return;
@@ -3484,8 +3488,61 @@ pub const Browser = extern struct {
         }
     };
 
+    /// Whether GTK's own file chooser can be built. It reads the GSettings
+    /// schema below and aborts the process when that is not installed (a
+    /// binary run outside its nix wrapper or dev shell), so check first.
+    fn chooserAvailable() bool {
+        const source = gio.SettingsSchemaSource.getDefault() orelse return false;
+        const schema = source.lookup("org.gtk.gtk4.Settings.FileChooser", 1) orelse return false;
+        schema.unref();
+        return true;
+    }
+
+    /// Where a save starts: the folder this connection last saved to, if
+    /// it still exists; else, as the Electron client's first save, the
+    /// user's download folder (XDG, else ~/Downloads), else the home
+    /// folder. Never the process's working directory (GTK's default).
+    fn saveFolder(self: *Self, buf: []u8) ?[]const u8 {
+        if (iface.services.downloadDir(self.private().conn_name)) |last| if (isDir(last)) return last;
+        if (glib.getUserSpecialDir(.directory_download)) |xdg| if (isDir(std.mem.span(xdg))) return std.mem.span(xdg);
+        const home_dir = std.mem.span(glib.getHomeDir());
+        if (std.fmt.bufPrint(buf, "{s}/Downloads", .{home_dir})) |dl| {
+            if (isDir(dl)) return dl;
+        } else |_| {}
+        if (isDir(home_dir)) return home_dir;
+        return null;
+    }
+
+    /// `name` in `folder`, or "name (n).ext" when that exists. Caller owns.
+    fn freePath(folder: []const u8, name: []const u8) ?[]u8 {
+        const ext = std.fs.path.extension(name);
+        const stem = name[0 .. name.len - ext.len];
+        var n: u32 = 0;
+        while (n < 1000) : (n += 1) {
+            const p = (if (n == 0)
+                std.fmt.allocPrint(alloc, "{s}/{s}", .{ folder, name })
+            else
+                std.fmt.allocPrint(alloc, "{s}/{s} ({d}){s}", .{ folder, stem, n, ext })) catch return null;
+            if (std.Io.Dir.cwd().statFile(global.io(), p, .{})) |_| alloc.free(p) else |_| return p;
+        }
+        return null;
+    }
+
     fn saveDialog(self: *Self, d: *Download) void {
         const priv = self.private();
+        var folder_buf: [4096]u8 = undefined;
+        const folder_path = self.saveFolder(&folder_buf);
+        if (!chooserAvailable()) {
+            // No chooser: save where it would have opened, under a name
+            // that is free there.
+            d.decided = true;
+            if (folder_path) |fp| d.dest = freePath(fp, d.file);
+            if (d.dest) |dest| {
+                self.connLog(.warn, "no file chooser (GTK settings schema not installed); saving to the default folder", .{ .path = dest });
+                self.status("no file chooser: saving to {s}", .{dest});
+            } else d.cancelled = true;
+            return;
+        }
         // The application name the chooser needs (D7) is set at startup.
         const dialog = gtk.FileDialog.new();
         defer dialog.unref();
@@ -3494,21 +3551,6 @@ pub const Browser = extern struct {
         const name_z = dupeZ(d.file);
         defer alloc.free(name_z);
         dialog.setInitialName(name_z.ptr);
-        // The folder this connection last saved to, if it still exists;
-        // else, as the Electron client's first save, the user's download
-        // folder (XDG, else ~/Downloads), else the home folder. Never the
-        // process's working directory (GTK's default).
-        var folder_buf: [4096]u8 = undefined;
-        const folder_path: ?[]const u8 = blk: {
-            if (iface.services.downloadDir(priv.conn_name)) |last| if (isDir(last)) break :blk last;
-            if (glib.getUserSpecialDir(.directory_download)) |xdg| if (isDir(std.mem.span(xdg))) break :blk std.mem.span(xdg);
-            const home_dir = std.mem.span(glib.getHomeDir());
-            if (std.fmt.bufPrint(&folder_buf, "{s}/Downloads", .{home_dir})) |dl| {
-                if (isDir(dl)) break :blk dl;
-            } else |_| {}
-            if (isDir(home_dir)) break :blk home_dir;
-            break :blk null;
-        };
         if (folder_path) |fp| {
             const fz = dupeZ(fp);
             defer alloc.free(fz);
