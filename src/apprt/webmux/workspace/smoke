@@ -239,6 +239,56 @@ python3 -I -c "import sys; a,b,c,d=map(float,sys.argv[1:]); sys.exit(0 if b-a==1
   || fail "real wheel/touchpad: $s0 -> $s1 (2 notches) -> $s2 (vertical) -> $s3 (3x30 swipe)"
 echo "workspace-smoke: real wheel and swipe: $s0 -> $s1 -> $s2 -> $s3"
 
+# Window resize always lands on a snapped column position (deviation 79).
+wait_vw() {
+  for _ in $(seq 1 40); do
+    [[ "$(ctl workspace --get viewport.w)" == "$1" ]] && return 0
+    sleep 0.05
+  done
+  fail "viewport width did not reach $1 (got $(ctl workspace --get viewport.w))"
+}
+check_snapped() {
+  ctl workspace | python3 -I -c '
+import json, sys
+want_anchor = None if sys.argv[1] == "-" else int(sys.argv[1])
+d = json.load(sys.stdin)["result"]
+s = d["scroll"]
+vw = d["viewport"]["w"]
+max_s = d["max_scroll"]
+cols = d["columns"]
+pad = 6
+stops = [max(0.0, min(round(c["x"] - pad), max_s)) for c in cols]
+target = d["scroll_target"]
+assert not d["chasing"], f"expected instant snap on resize, still chasing to {target}"
+if want_anchor is not None:
+    assert s == stops[want_anchor], f"expected anchor {want_anchor} stop {stops[want_anchor]}, got scroll {s} (stops {stops})"
+else:
+    assert s in stops, f"scroll {s} is not on any snapped column stop {stops}"
+fid = d["focused"]
+fc = next(c for c in cols if any(p["id"] == fid for p in c["panes"]))
+assert fc["x"] - pad >= s and fc["x"] + fc["width"] + pad <= s + vw, f"focused col {fc} not fully visible in [{s}, {s+vw}]"
+' "$1" || fail "resize snap ($2)"
+}
+f1="$(ctl workspace --get columns.2.panes.0.id)"
+# Start at col 0, then focus F1 (col 2) so B|F1 is shown at col 1's left edge.
+ctl -q workspace-scroll dx:=-9999 dy:=0 >/dev/null
+ctl -q workspace-click id="$f1" part=bar; ctl -q workspace-wait
+# Shrink within fit=2 (1900 -> 1700): keeps B|F1 aligned instead of stranded mid-scroll.
+ctl -q resize width:=1700 height:=1150; wait_vw 1700
+check_snapped 1 "1900 -> 1700 keeps col 1 aligned"
+# Pan mid-column, then resize (1700 -> 1650): snaps cleanly to a column edge.
+ctl -q workspace-scroll dx:=250 dy:=0 >/dev/null
+ctl -q resize width:=1650 height:=1150; wait_vw 1650
+check_snapped - "mid-column pan -> 1650 snaps"
+# Shrink across fit=2 -> fit=1 (1650 -> 1200): focused column fills the window.
+ctl -q resize width:=1200 height:=1150; wait_vw 1200
+check_snapped 2 "1650 -> 1200 (fit=1) aligns focused col 2"
+# Grow back to 1900: stays snapped.
+ctl -q resize width:=1900 height:=1150; wait_vw 1900
+check_snapped 2 "1200 -> 1900 stays snapped at col 2"
+"$dev/in-session" "$dir" swaymsg '[app_id="me.puntium.webmux.gtk"] move position 0 0' >/dev/null
+echo "workspace-smoke: resize snapping: 1900 -> 1700 -> pan -> 1650 -> 1200 -> 1900"
+
 # ---- Modals (K-18, deviation 31), with real keys ----
 # The file browser's delete confirmation: pane chords swallowed (even with
 # focus elsewhere), app chords run.

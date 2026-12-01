@@ -350,6 +350,116 @@ test "clampScroll" {
     try t.expectEqual(@as(f64, 13), width.clampScroll(&g, 12.5));
 }
 
+test "scrollAnchor: picks the column closest to the viewport left edge" {
+    var empty = try geometry(1920, 8, .{}, &.{});
+    defer empty.deinit(gpa);
+    try t.expectEqual(@as(?usize, null), width.scrollAnchor(&empty, 0));
+
+    const four: [4]Col = @splat(.{});
+    var g = try geometry(1920, 8, .{}, &four);
+    defer g.deinit(gpa);
+    // Columns at left 0, 957, 1914, 2871.
+    try t.expectEqual(@as(?usize, 0), width.scrollAnchor(&g, 0));
+    try t.expectEqual(@as(?usize, 0), width.scrollAnchor(&g, 400));
+    try t.expectEqual(@as(?usize, 1), width.scrollAnchor(&g, 600));
+    try t.expectEqual(@as(?usize, 1), width.scrollAnchor(&g, 957));
+    try t.expectEqual(@as(?usize, 2), width.scrollAnchor(&g, 1914));
+
+    // With floor remainder (2600 px, fit 3, col 858, rem 2), max_scroll=1726
+    // is 2 px from col 2's left (1728), so col 2 is anchored cleanly.
+    var h = try geometry(2600, 8, .{}, &five);
+    defer h.deinit(gpa);
+    try t.expectEqual(@as(f64, 1726), h.max_scroll);
+    try t.expectEqual(@as(?usize, 2), width.scrollAnchor(&h, h.max_scroll));
+}
+
+test "snapScroll: keeps columns aligned across resizes" {
+    const four: [4]Col = @splat(.{});
+    // Non-overflowing strip always snaps to 0.
+    {
+        var g = try geometry(1920, 8, .{}, &two);
+        defer g.deinit(gpa);
+        try t.expectEqual(@as(f64, 0), width.snapScroll(&g, 1, 1));
+    }
+    // Shrinking within fit=2 (1920 -> 1700): viewing B|C (scroll 957, C focused)
+    // previously left scroll stranded at 957; now snaps to B's new left (847).
+    {
+        var old = try geometry(1920, 8, .{}, &four);
+        defer old.deinit(gpa);
+        var new = try geometry(1700, 8, .{}, &four);
+        defer new.deinit(gpa);
+        const anchor = width.scrollAnchor(&old, 957);
+        try t.expectEqual(@as(?usize, 1), anchor);
+        try t.expectEqual(@as(f64, 847), width.snapScroll(&new, 2, anchor));
+        // Growing back 1700 -> 1920 returns to 957 (B|C).
+        const back_anchor = width.scrollAnchor(&new, 847);
+        try t.expectEqual(@as(f64, 957), width.snapScroll(&old, 2, back_anchor));
+    }
+    // Many columns: viewing E|F (cols 4, 5) with F focused on 1920 -> 1700.
+    // Raw pixel drift (4 * 110 = 440 px) exceeds half a column, yet column
+    // anchoring keeps E|F instead of jumping to F|G.
+    {
+        const ten: [10]Col = @splat(.{});
+        var old = try geometry(1920, 8, .{}, &ten);
+        defer old.deinit(gpa);
+        var new = try geometry(1700, 8, .{}, &ten);
+        defer new.deinit(gpa);
+        const anchor = width.scrollAnchor(&old, old.columns[4].x - old.strip_pad);
+        try t.expectEqual(@as(?usize, 4), anchor);
+        try t.expectEqual(new.columns[4].x - new.strip_pad, width.snapScroll(&new, 5, anchor));
+    }
+    // Shrinking across fit=2 -> fit=1: snaps directly to the focused column.
+    {
+        var old = try geometry(1920, 8, .{}, &four);
+        defer old.deinit(gpa);
+        var narrow = try geometry(1400, 8, .{}, &four);
+        defer narrow.deinit(gpa);
+        const anchor = width.scrollAnchor(&old, 957);
+        try t.expectEqual(narrow.columns[2].x - narrow.strip_pad, width.snapScroll(&narrow, 2, anchor));
+        // Widening back to fit=2 keeps C anchored on the left (C|D).
+        const narrow_anchor = width.scrollAnchor(&narrow, narrow.columns[2].x - narrow.strip_pad);
+        try t.expectEqual(old.columns[2].x - old.strip_pad, width.snapScroll(&old, 2, narrow_anchor));
+    }
+    // Manual mid-column pan before resize snaps to the nearest valid column edge.
+    {
+        var old = try geometry(1920, 8, .{}, &four);
+        defer old.deinit(gpa);
+        var new = try geometry(1800, 8, .{}, &four);
+        defer new.deinit(gpa);
+        // Focused B (col 1); panned to 400 (closer to col 0) -> snaps to 0 (A|B).
+        try t.expectEqual(@as(f64, 0), width.snapScroll(&new, 1, width.scrollAnchor(&old, 400)));
+        // Panned to 600 (closer to col 1) -> snaps to B's left (897, B|C).
+        try t.expectEqual(new.columns[1].x - new.strip_pad, width.snapScroll(&new, 1, width.scrollAnchor(&old, 600)));
+    }
+    // Floor remainder (2600 px, fit 3, col 858, rem 2): every focused column
+    // lands on a column-aligned stop (never unaligned) and stays visible.
+    {
+        var g = try geometry(2600, 8, .{}, &six);
+        defer g.deinit(gpa);
+        try t.expectEqual(@as(f64, 864), width.snapScroll(&g, 3, 1));
+        try t.expectEqual(@as(f64, 1728), width.snapScroll(&g, 3, 2));
+        try t.expectEqual(@as(f64, 2590), width.snapScroll(&g, 3, 3));
+        try t.expectEqual(@as(f64, 2590), width.snapScroll(&g, 5, 0));
+    }
+    // Full column: focused full column fills the viewport; normal column after
+    // a full column snaps to itself (C|D), never showing a half-clipped full column.
+    {
+        const mixed = [_]Col{ .{}, .{ .full = true }, .{}, .{} };
+        var g = try geometry(1920, 8, .{}, &mixed);
+        defer g.deinit(gpa);
+        try t.expectEqual(g.columns[1].x - g.strip_pad, width.snapScroll(&g, 1, 0));
+        try t.expectEqual(g.columns[2].x - g.strip_pad, width.snapScroll(&g, 2, 0));
+    }
+    // No previous geometry (startup, anchor == null) reveals from 0, snapped.
+    {
+        var g = try geometry(1920, 8, .{}, &four);
+        defer g.deinit(gpa);
+        try t.expectEqual(@as(f64, 0), width.snapScroll(&g, 1, null));
+        try t.expectEqual(@as(f64, 957), width.snapScroll(&g, 2, null));
+        try t.expectEqual(@as(f64, 1914), width.snapScroll(&g, 3, null));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Stacks
 // ---------------------------------------------------------------------------

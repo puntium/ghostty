@@ -1720,16 +1720,36 @@ pub const Workspace = extern struct {
     // Settings, cell width, messages
     // =====================================================================
 
+    /// L-16 / deviation 20: a refit (window resize, width settings, cell
+    /// width) settles any running layout animation or scroll chase,
+    /// recomputes the column boxes, and snaps the scroll offset to a
+    /// column-aligned stop so panes stay aligned with the viewport.
+    fn refit(self: *Self) void {
+        const priv = self.private();
+        const cur_scroll = if (priv.chase) |ch| ch.target else priv.scroll;
+        const anchor = if (priv.geom) |*g| width.scrollAnchor(&g.strip, cur_scroll) else null;
+        self.endChase();
+        self.settle();
+        self.relayout();
+        if (priv.vw <= 0 or priv.vh <= 0) return;
+        if (priv.geom) |*g| {
+            const snapped = width.snapScroll(&g.strip, priv.model.focusedColumn(), anchor);
+            if (snapped != priv.scroll) {
+                priv.scroll = snapped;
+                self.noteViewport();
+            }
+        }
+    }
+
     fn settingsChanged(ctx: *anyopaque, new_settings: *const conn.Settings) void {
         const self = fromCtx(ctx);
         const priv = self.private();
         if (priv.disposed) return;
+        const widths_changed = priv.settings.min_cols != new_settings.min_cols or
+            priv.settings.max_cols != new_settings.max_cols;
         priv.settings = new_settings.*;
-        self.settle();
-        self.relayout();
-        self.clampScrollNow();
+        if (widths_changed) self.refit();
         self.updateFocusClasses();
-        self.reveal();
     }
 
     fn cellPoll(ud: ?*anyopaque) callconv(.c) c_int {
@@ -1751,10 +1771,7 @@ pub const Workspace = extern struct {
             if (@abs(css - priv.cell_px) > 0.001) {
                 log.info("{s}: cell width {d:.3} px (was {d:.3})", .{ priv.name, css, priv.cell_px });
                 priv.cell_px = css;
-                self.settle();
-                self.relayout();
-                self.clampScrollNow();
-                self.reveal();
+                self.refit();
             }
             return;
         }
@@ -1803,11 +1820,8 @@ pub const Workspace = extern struct {
             priv.vw = w;
             priv.vh = h;
             perf.attach(self.as(gtk.Widget));
-            // L-16: a resize refits and re-reveals (no layout animation).
-            self.settle();
-            self.relayout();
-            self.clampScrollNow();
-            self.reveal();
+            // L-16: a resize refits and snaps the scroll (no layout animation).
+            self.refit();
         }
         const sx = self.scrollPx();
         for (priv.items.items) |it| allocBox(it.frame.as(gtk.Widget), it.box, sx);

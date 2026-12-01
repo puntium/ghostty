@@ -243,6 +243,58 @@ pub fn endChaseTarget(geom: *const StripGeometry, scroll: f64) ?f64 {
     return if (scroll > max) clampScroll(geom, max) else null;
 }
 
+/// The column whose left edge (with strip padding) is closest to `scroll`.
+/// Captured before a refit so `snapScroll` keeps the same leftmost column
+/// anchored when the focused column still fits alongside it.
+pub fn scrollAnchor(geom: *const StripGeometry, scroll: f64) ?usize {
+    if (geom.columns.len == 0) return null;
+    var best: usize = 0;
+    var best_dist: f64 = std.math.inf(f64);
+    for (geom.columns, 0..) |c, i| {
+        const d = @abs((c.x - geom.strip_pad) - scroll);
+        if (d < best_dist) {
+            best_dist = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+/// Snapped scroll offset after a refit (window resize, width-settings or
+/// cell-width change). Always lands on a column-aligned stop
+/// `clampScroll(geom, c.x - strip_pad)` (which includes `0` and
+/// `max_scroll` when clamped), keeps `focused` completely visible (with
+/// strip padding), and among valid stops picks the column closest to
+/// `anchor` (defaulting to `0` when there was no previous geometry).
+pub fn snapScroll(geom: *const StripGeometry, focused: ?usize, anchor: ?usize) f64 {
+    if (geom.columns.len == 0 or geom.max_scroll <= 0) return 0;
+
+    var min_s: f64 = 0;
+    var max_s: f64 = geom.max_scroll;
+    if (focused) |ci| {
+        if (ci < geom.columns.len) {
+            const c = geom.columns[ci];
+            min_s = clampScroll(geom, c.right() + geom.strip_pad - geom.viewport);
+            max_s = clampScroll(geom, c.x - geom.strip_pad);
+            if (min_s > max_s) min_s = max_s;
+        }
+    }
+
+    const want = @min(anchor orelse 0, geom.columns.len - 1);
+    var best_s: f64 = max_s;
+    var best_dist: usize = std.math.maxInt(usize);
+    for (geom.columns, 0..) |c, i| {
+        const s = clampScroll(geom, c.x - geom.strip_pad);
+        if (s < min_s or s > max_s) continue;
+        const d = if (i >= want) i - want else want - i;
+        if (d < best_dist) {
+            best_dist = d;
+            best_s = s;
+        }
+    }
+    return best_s;
+}
+
 /// app.js SCROLL_TAU_MS: the strip's scroll chase time constant.
 pub const scroll_tau_ms: f64 = 60;
 
