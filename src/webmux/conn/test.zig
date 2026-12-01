@@ -113,6 +113,9 @@ const Fixture = struct {
     password_unavailable: bool = false,
     /// use a real HTTP probe over the unix socket (end-to-end test)
     real_probe: bool = false,
+    /// what the activity hook reports: ms since data last arrived
+    /// (negative: not known)
+    quiet_ms: std.atomic.Value(i64) = .init(-1),
 
     const Events = struct {
         mutex: Io.Mutex = .init,
@@ -254,6 +257,7 @@ const Fixture = struct {
             .probe_interval_ms = 150,
             .probe_retry_ms = 40,
             .probe_misses = 3,
+            .probe_quiet_ms = 500,
             .probe_first_answer_ms = 1200,
             .retry_min_ms = 300,
             .retry_max_ms = 1200,
@@ -270,6 +274,7 @@ const Fixture = struct {
             .exe_dir = f.root,
             .ssh_path = ssh_path,
             .probe = .{ .ctx = f, .func = probeFn },
+            .activity = .{ .ctx = f, .func = activityFn },
             .password = .{ .ctx = f, .func = passwordFn },
             .listener = .{ .ctx = f, .func = onEvent },
             .timing = timing(),
@@ -295,6 +300,12 @@ const Fixture = struct {
             return false;
         }
         return util.fileExists(socket_path);
+    }
+
+    fn activityFn(ctx: ?*anyopaque, _: []const u8) ?u64 {
+        const f: *Fixture = @ptrCast(@alignCast(ctx.?));
+        const v = f.quiet_ms.load(.monotonic);
+        return if (v < 0) null else @intCast(v);
     }
 
     fn passwordFn(ctx: ?*anyopaque, id: []const u8, name: []const u8, out: []u8) conn.PasswordLookup {
@@ -1053,6 +1064,41 @@ test "supervisor: probe misses kill the tunnel; a fresh tunnel that never answer
     f.removeFile("remote/server-dead");
     try f.waitState("box", .connected, 8000);
     try testing.expect(f.logHas("[box] state retry → connecting"));
+}
+
+test "supervisor: probe misses do not kill a tunnel that is still delivering data" {
+    const f = try Fixture.init(testing.allocator);
+    defer f.deinit();
+    _ = try f.buildPayload("v1");
+    const e = try f.start();
+    try f.addProfile("box", "me@box", "");
+    try testing.expect(e.connect("box") == null);
+    try f.waitState("box", .connected, 8000);
+
+    // probes stop being answered, but session data arrived 10 ms ago
+    f.quiet_ms.store(10, .monotonic);
+    try f.writeFile("remote/server-dead", "");
+    try f.waitLog("[box] probe missed (3/3)", 3000);
+    try f.waitLog("[box] probe: no answer, but data is still arriving — keeping the tunnel misses=3 lastDataMs=10", 3000);
+    try f.waitLog("[box] probe missed (6/3)", 4000);
+    try testing.expect(!f.logHas("server unreachable through the tunnel"));
+    try testing.expectEqual(conn.State.connected, blk: {
+        var st = (try e.status(f.alloc, "box")).?;
+        defer st.deinit();
+        break :blk st.state;
+    });
+
+    // answers resume: the count starts over
+    f.removeFile("remote/server-dead");
+    try f.waitLog("[box] probe: server answering again", 3000);
+
+    // unanswered again, and now the data has stopped too → dead
+    f.quiet_ms.store(600, .monotonic);
+    try f.writeFile("remote/server-dead", "");
+    try f.waitLog("[box] probe: server unreachable through the tunnel — reconnecting misses=3", 4000);
+    try f.waitState("box", .retry, 3000);
+    f.removeFile("remote/server-dead");
+    try f.waitState("box", .connected, 8000);
 }
 
 test "supervisor: notifyResume kills live tunnels; the cycle retries and reconnects" {

@@ -19,6 +19,7 @@
 //! and std has no WebSocket client (only std.http.Server's server side) and
 //! no SSE support.
 pub const Conn = @import("net/Conn.zig");
+pub const activity = @import("net/activity.zig");
 pub const http = @import("net/http.zig");
 pub const websocket = @import("net/websocket.zig");
 pub const WebSocket = websocket.WebSocket;

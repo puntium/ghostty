@@ -20,6 +20,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
+const activity = @import("activity.zig");
+
 const is_linux = builtin.os.tag == .linux;
 const sys = if (is_linux) std.os.linux else std.c;
 const E = sys.E;
@@ -66,6 +68,10 @@ fd: std.posix.fd_t,
 mutex: std.Io.Mutex = .init,
 closed: bool = false,
 interrupted: std.atomic.Value(bool) = .init(false),
+
+/// Stamped with the time of every read that returned bytes (see
+/// activity.zig). Null when the path is not tracked.
+last_rx: ?*std.atomic.Value(i64) = null,
 
 rbuf: []u8,
 rstart: usize = 0,
@@ -147,7 +153,7 @@ pub fn connect(alloc: Allocator, io: std.Io, path: []const u8) ConnectError!Conn
     if (check(set).err != .SUCCESS) return error.Unexpected;
 
     const rbuf = try alloc.alloc(u8, read_buffer_size);
-    return .{ .io = io, .alloc = alloc, .fd = fd, .rbuf = rbuf };
+    return .{ .io = io, .alloc = alloc, .fd = fd, .rbuf = rbuf, .last_rx = activity.slot(path) };
 }
 
 /// Close the socket and free the buffer. Call once, after every other thread
@@ -208,6 +214,7 @@ fn rawRead(self: *Conn, buf: []u8, deadline: Deadline) Error!usize {
         switch (rr.err) {
             .SUCCESS => {
                 if (rr.val == 0 and self.isInterrupted()) return error.Interrupted;
+                if (rr.val > 0) if (self.last_rx) |l| l.store(now(), .monotonic);
                 return @intCast(rr.val);
             },
             .INTR, .AGAIN => continue,

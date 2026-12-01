@@ -58,6 +58,10 @@ pub const Timing = struct {
     probe_retry_ms: u32 = 500,
     /// consecutive misses while connected → the tunnel is dead (PROBE_MISSES)
     probe_misses: u32 = 3,
+    /// ...but only once nothing has arrived through the tunnel for this
+    /// long: a link that is slow yet still delivering session output is
+    /// kept (not in main.js)
+    probe_quiet_ms: u32 = 15000,
     /// ms for a fresh tunnel to reach the server at all (PROBE_FIRST_ANSWER)
     probe_first_answer_ms: u32 = 20000,
     /// auto-retry backoff: doubles from min to max (scheduleRetry)
@@ -81,6 +85,14 @@ pub const Timing = struct {
 pub const ProbeFn = struct {
     ctx: ?*anyopaque = null,
     func: *const fn (ctx: ?*anyopaque, socket_path: []const u8, timeout_ms: u32, why: *[]const u8) bool,
+};
+
+/// Milliseconds since bytes last arrived on any connection through the
+/// tunnel's local socket (session output, file transfers, events), or null
+/// when that is not known. Called on the supervisor thread; must not block.
+pub const ActivityFn = struct {
+    ctx: ?*anyopaque = null,
+    func: *const fn (ctx: ?*anyopaque, socket_path: []const u8) ?u64,
 };
 
 pub const PasswordLookup = union(enum) {
@@ -243,6 +255,8 @@ pub const Options = struct {
     /// The ssh program (PATH-resolved when it has no '/').
     ssh_path: []const u8 = "ssh",
     probe: ProbeFn,
+    /// Without it, probe misses alone decide that a tunnel is dead.
+    activity: ?ActivityFn = null,
     password: ?PasswordFn = null,
     listener: ?Listener = null,
     timing: Timing = .{},

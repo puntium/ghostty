@@ -881,6 +881,7 @@ pub const Conn = struct {
         var chunk: [4096]u8 = undefined;
 
         var misses: u32 = 0;
+        var held = false; // past the miss limit, kept because data still arrives
         var answered = false;
         const started = util.monoMs(c.io);
         var next_probe: i64 = started;
@@ -968,6 +969,7 @@ pub const Conn = struct {
                         c.log(.info, &.{.{ .key = "misses", .value = .{ .int = misses } }}, "probe: server answering again", .{});
                     }
                     misses = 0;
+                    held = false;
                     c.onServerUp();
                     next_probe = after + t.probe_interval_ms;
                 } else {
@@ -987,10 +989,23 @@ pub const Conn = struct {
                     } else {
                         misses += 1;
                         c.log(.warn, &.{.{ .key = "error", .value = .{ .str = if (why.len > 0) why else "no answer" } }}, "probe missed ({d}/{d})", .{ misses, t.probe_misses });
-                        if (misses >= t.probe_misses) {
+                        // Dead means no answers *and* nothing arriving: a
+                        // slow link whose sessions still receive output is
+                        // worth more than a fresh tunnel over the same link.
+                        const quiet: ?u64 = if (c.engine.activity) |act| act.func(act.ctx, local) else null;
+                        if (misses < t.probe_misses) {
+                            next_probe = after + t.probe_interval_ms;
+                        } else if (quiet != null and quiet.? < t.probe_quiet_ms) {
+                            if (!held) c.log(.warn, &.{
+                                .{ .key = "misses", .value = .{ .int = misses } },
+                                .{ .key = "lastDataMs", .value = .{ .int = @intCast(quiet.?) } },
+                            }, "probe: no answer, but data is still arriving — keeping the tunnel", .{});
+                            held = true;
+                            next_probe = after + t.probe_interval_ms;
+                        } else {
                             c.giveUp(&p, misses, started, "server unreachable through the tunnel — reconnecting");
                             killed = true;
-                        } else next_probe = after + t.probe_interval_ms;
+                        }
                     }
                 }
             }

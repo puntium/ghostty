@@ -134,6 +134,7 @@ pub fn start(app: *Application) void {
         .env = &env,
         .ssh_path = ssh_path,
         .probe = probe.probeFn(),
+        .activity = probe.activityFn(),
         .password = keyring.passwordFn(),
         .listener = .{ .func = onEngineEvent },
         .version = build_config.version_string,
