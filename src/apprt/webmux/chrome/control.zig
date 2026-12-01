@@ -46,6 +46,7 @@ pub fn register() void {
     control.register(.{ .name = "menu", .help = "{action:list|activate, label}: the header menu's items", .handler = &menuCmd });
     control.register(.{ .name = "sleep-resume", .help = "act as if the system just woke from suspend", .handler = &sleepCmd });
     control.register(.{ .name = "chrome-bounds", .help = "where the chrome's clickable widgets are, in window coordinates ({x,y,w,h} by name: header buttons, pills and their ✕, profile rows and their buttons, form rows and buttons, the landing button), for webmux-dev/realpointer", .handler = &boundsCmd });
+    @import("downloads.zig").registerControl();
     control.register(.{ .name = "keyring", .help = "{action:state|store|lookup|clear, id, password, expect}: the Secret Service store (lookup never returns the secret)", .handler = &keyringCmd });
 }
 
@@ -552,6 +553,7 @@ fn boundsCmd(req: *Request) void {
         addBox(a, &out, win, h.settings.as(gtk.Widget), "header.settings");
         addBox(a, &out, win, h.connections.as(gtk.Widget), "header.connections");
         addBox(a, &out, win, h.menu_button.as(gtk.Widget), "header.menu");
+        addBox(a, &out, win, h.downloads.widget(), "header.downloads");
         for (h.pills.items) |p| {
             const e = hub_mod.findId(p.entry_id) orelse continue;
             addBox(a, &out, win, p.root.as(gtk.Widget), std.fmt.allocPrint(a, "pill.{s}", .{e.name}) catch continue);

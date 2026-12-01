@@ -5,8 +5,9 @@
 //! the centre (deviation 73: coloured by status, the name in small type
 //! above a minimap of the host's panes, a ✕ in the corner on hover; click
 //! to show, click a pane in the map to show with that pane focused, drag
-//! to reorder; the word "webmux" when there are none), settings,
-//! connections and the menu button (ruling N-16) on the right, all
+//! to reorder; the word "webmux" when there are none), downloads
+//! (deviation 77, once there is one), settings, connections and the menu
+//! button (ruling N-16) on the right, all
 //! standard flat icon buttons. Nothing on it takes keyboard focus: a click
 //! completes and the content view keeps the keys (W-05).
 //!
@@ -27,6 +28,7 @@ const iface = @import("../iface.zig");
 const hub = @import("hub.zig");
 const menu = @import("menu.zig");
 const Minimap = @import("minimap.zig").Minimap;
+const downloads = @import("downloads.zig");
 
 const log = std.log.scoped(.webmux_chrome);
 const alloc = std.heap.c_allocator;
@@ -62,6 +64,9 @@ pub const Header = struct {
     settings: *gtk.Button,
     connections: *gtk.Button,
     menu_button: *gtk.MenuButton,
+    /// The download list's button (downloads.zig): shown once there is
+    /// a download to list.
+    downloads: *downloads.Ui,
     pills: std.ArrayList(*Pill) = .empty,
     /// Pill being dragged (by entry id), and the slot it would land in.
     drag_id: ?u64 = null,
@@ -115,6 +120,13 @@ pub const Header = struct {
         root.packEnd(mb.as(gtk.Widget));
         root.packEnd(connections.as(gtk.Widget));
         root.packEnd(settings.as(gtk.Widget));
+        const dl = downloads.createUi(
+            themed("folder-download-symbolic", "document-save-symbolic"),
+            "window-close-symbolic",
+            themed("folder-open-symbolic", "folder-symbolic"),
+        );
+        dl.widget().setFocusable(0);
+        root.packEnd(dl.widget());
 
         h.* = .{
             .root = root,
@@ -126,6 +138,7 @@ pub const Header = struct {
             .settings = settings,
             .connections = connections,
             .menu_button = mb,
+            .downloads = dl,
         };
         _ = gtk.Button.signals.clicked.connect(new_term, *Header, onNewTerm, h, .{});
         _ = gtk.Button.signals.clicked.connect(new_files, *Header, onNewFiles, h, .{});
@@ -159,6 +172,7 @@ pub const Header = struct {
 
     pub fn destroyed(h: *Header) void {
         h.alive = false;
+        downloads.destroyUi(h.downloads);
         if (h.map_source != 0) _ = glib.Source.remove(h.map_source);
         for (h.pills.items) |p| alloc.destroy(p);
         h.pills.deinit(alloc);

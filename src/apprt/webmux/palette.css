@@ -99,3 +99,10 @@ window.wm-light .wm-dot.connecting, window.wm-light .wm-dot.degraded { backgroun
 window.wm-light .wm-dot.retry, window.wm-light .wm-dot.failed { background-color: @webmux_danger; }
 .wm-dot.connected, window.wm-light .wm-dot.connected { background-color: @webmux_ok; }
 .wm-pill.active button.wm-x:hover, window.wm-light .wm-pill.active button.wm-x:hover { color: @webmux_danger; }
+
+/* The download button and list (deviation 77). */
+menubutton.wm-downloads.unseen image,
+window.wm-light menubutton.wm-downloads.unseen image { color: @webmux_accent; }
+progressbar.wm-dl-meter > trough > progress,
+progressbar.wm-dl-bar > trough > progress { background-color: @webmux_accent; }
+.wm-dl-row.failed .wm-dl-sub { color: @webmux_danger; }

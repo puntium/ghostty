@@ -429,6 +429,27 @@ echo "smoke-chrome: an orphaned keyring secret is deleted at start; a profile's 
 # --- quit ------------------------------------------------------------------
 ctl -q page action=connect name=devbox
 until_state devbox connected 300 || fail "reconnect for quit"
+
+# --- deviation 77: the header's download button and its list -----------------
+dl() { ctl downloads --get "$1"; }
+[[ "$(dl button.present)/$(dl button.visible)" == true/false ]] || fail "download button before any download: $(dl button)"
+ctl -q show name=devbox
+mkdir -p "$dir/dlsrc" "$dir/dlout"; echo "downloaded" > "$dir/dlsrc/note.txt"
+ctl -q header button=new-files; sleep 1
+ctl -q files-wait timeout_ms:=15000 || fail "file browser never idle"
+ctl -q files-open dir="$dir/dlsrc" cursor=note.txt; ctl -q files-wait timeout_ms:=15000
+ctl -q files-download dest="$dir/dlout/note.txt"
+for _ in $(seq 1 50); do [[ "$(dl items.0.state 2>/dev/null)" == saved ]] && break; sleep 0.1; done
+[[ "$(dl items.0.name)/$(dl items.0.state)/$(dl items.0.conn)" == note.txt/saved/devbox ]] || fail "download list: $(dl items)"
+[[ "$(dl button.visible)/$(dl button.unseen)" == true/true ]] || fail "download button after a download: $(dl button)"
+"$here/chrome-click" "$dir" header.downloads
+for _ in $(seq 1 30); do [[ "$(dl button.open)" == true ]] && break; sleep 0.1; done
+[[ "$(dl button.open)/$(dl button.unseen)" == true/false ]] || fail "download list did not open on a click: $(dl button)"
+ctl -q downloads-act action=clear
+ctl -q downloads-act action=toggle; sleep 0.3
+[[ "$(dl button.open)/$(dl button.visible)" == false/false ]] || fail "emptied download list: $(dl button)"
+[[ -e "$dir/dlout/note.txt" ]] || fail "Clear removed the file"
+echo "smoke-chrome: download button and list ok"
 app="$(sed -n 's/^app=//p' "$dir/pids" | tail -n1)"
 ctl -q quit || fail "quit"
 for _ in $(seq 1 80); do kill -0 "$app" 2>/dev/null || break; sleep 0.1; done

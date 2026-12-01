@@ -900,6 +900,10 @@ page, menu, engine wiring). `hub.zig` holds the state: the `conn.Engine`
 and which view is in front; `hostview.zig` is a connection's content view
 (the registered workspace, else one terminal on the host's first
 session); `header.zig`, `page.zig`, `menu.zig` are the UI;
+`downloads.zig` is the app-wide download list behind the header's
+download button (deviation 77: fed by `iface.services.downloadBegin` /
+`downloadEnd`, kept in `downloads.json`; control commands `downloads`
+and `downloads-act`);
 `keyring.zig` the Secret Service over D-Bus (GIO, no libsecret);
 `sleep.zig` logind's PrepareForSleep; `import.zig` the first-run import
 of the Electron client's profiles; `control.zig` its control commands

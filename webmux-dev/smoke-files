@@ -291,6 +291,30 @@ grep -q 'download saved file=archive.zip' "$connlog" || fail "download saved log
 ctl -q files-download cancel:=true
 for _ in $(seq 1 30); do grep -q 'download cancelled' "$connlog" && break; sleep 0.1; done
 grep -q 'download cancelled file=archive.zip' "$connlog" || fail "download cancelled log"
+# The app's download list (deviation 77; no header in this dev view, so
+# the list alone): the saved file is in it with its size, the download
+# cancelled before it had a destination is not, and a running download
+# cancelled from the list leaves no file behind.
+dl() { ctl downloads --get "$1"; }
+expect "$(dl items.0.name)/$(dl items.0.state)/$(dl items.0.received)" "archive.zip/saved/$(stat -c %s "$H/archive.zip")" "download list entry"
+expect "$(ctl downloads | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)["result"]["items"]))')" "$( [[ -n "$schemas" ]] && echo 2 || echo 1 )" "download list length"
+truncate -s 4G "$H/sparse.bin"
+ctl -q files-refresh 2>/dev/null || true
+open_ "$H" "sparse.bin"
+ctl -q files-download dest="$dir/dl/sparse.bin"
+for _ in $(seq 1 50); do [[ "$(dl items.0.state)" == active && "$(dl items.0.received)" != 0 ]] && break; sleep 0.05; done
+expect "$(dl items.0.name)/$(dl items.0.state)" "sparse.bin/active" "running download in the list"
+[[ "$(dl button.busy)" == true ]] || fail "download list not busy"
+ctl -q downloads-act action=cancel id:="$(dl items.0.id)"
+for _ in $(seq 1 50); do [[ "$(dl items.0.state)" == cancelled ]] && break; sleep 0.1; done
+expect "$(dl items.0.state)" "cancelled" "cancel from the download list"
+for _ in $(seq 1 30); do [[ "$(st downloads)" == 0 ]] && break; sleep 0.1; done
+[[ -z "$(ls "$dir/dl" | grep -v '^archive.zip$' || true)" ]] || fail "a cancelled download left files: $(ls "$dir/dl")"
+rm -f "$H/sparse.bin"
+grep -q '"name":"archive.zip"' "$statedir/webmux-gtk/downloads.json" || fail "download history not written"
+[[ "$(ctl downloads-act action=open id:="$(dl items.1.id)" --get done)" == true ]] || fail "open a saved download"
+grep -q "download open: $dir/dl/archive.zip" "$dir/app.log" || fail "open did not reach the launcher"
+echo "smoke-files: download list ok"
 if [[ -n "$schemas" ]]; then
   open_ "$H" "big.txt"
   ctl -q files-key key=shift+D # opens the real save dialog

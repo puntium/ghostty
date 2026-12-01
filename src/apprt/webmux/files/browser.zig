@@ -3323,6 +3323,18 @@ pub const Browser = extern struct {
         cancelled: bool = false,
         /// Why streaming to the local file failed (a static string).
         fail: ?[]const u8 = null,
+        /// The shell's record of it (the header's download list), from
+        /// the moment it streams.
+        handle: ?iface.services.DownloadHandle = null,
+        /// The user cancelled it in that list.
+        cancel_requested: std.atomic.Value(bool) = .init(false),
+
+        /// `iface.services.DownloadCancel`: main thread, while streaming.
+        fn cancel(ctx: *anyopaque) void {
+            const d: *Download = @ptrCast(@alignCast(ctx));
+            d.cancel_requested.store(true, .release);
+            if (d.stream) |s| s.interrupt();
+        }
 
         fn destroy(d: *Download) void {
             if (d.stream) |s| s.close();
@@ -3421,7 +3433,15 @@ pub const Browser = extern struct {
             d.destroy();
             return;
         }
+        d.handle = iface.services.downloadBegin(
+            if (self) |s| s.private().conn_name else "",
+            d.file,
+            d.dest.?,
+            d.bytes,
+            .{ .ctx = d, .func = Download.cancel },
+        );
         const t = std.Thread.spawn(.{}, downloadStream, .{d}) catch {
+            iface.services.downloadEnd(d.handle.?.id, .failed, "out of threads");
             if (self) |s| s.private().downloads -= 1;
             d.destroy();
             return;
@@ -3444,16 +3464,31 @@ pub const Browser = extern struct {
             };
             var buf: [64 * 1024]u8 = undefined;
             var w = tmp.file.writer(io, &buf);
-            const n = d.stream.?.streamTo(&w.interface) catch |err| {
-                // A write error is the local disk's; anything else is the
-                // connection to the host.
-                d.fail = if (err == error.WriteFailed)
-                    (if (w.err) |we| savefile.reason(we) else "write failed")
-                else
-                    "connection lost";
+            // The stream's own `streamTo`, counting for the download
+            // list as it goes. A write error is the local disk's; a read
+            // error is the connection to the host (or a cancel).
+            var n: u64 = 0;
+            var chunk: [32 * 1024]u8 = undefined;
+            while (true) {
+                const k = d.stream.?.read(&chunk) catch {
+                    d.fail = "connection lost";
+                    break;
+                };
+                if (k == 0) break;
+                w.interface.writeAll(chunk[0..k]) catch {
+                    d.fail = if (w.err) |we| savefile.reason(we) else "write failed";
+                    break;
+                };
+                n += k;
+                if (d.handle) |h| h.received.store(n, .monotonic);
+            }
+            if (d.fail == null) w.interface.flush() catch {
+                d.fail = if (w.err) |we| savefile.reason(we) else "write failed";
+            };
+            if (d.fail != null or d.cancel_requested.load(.acquire)) {
                 tmp.discard(alloc, io);
                 break :blk;
-            };
+            }
             if (d.bytes) |want_n| if (n != want_n) {
                 d.fail = "connection lost";
                 tmp.discard(alloc, io);
@@ -3474,10 +3509,19 @@ pub const Browser = extern struct {
         fn run(p: *DlDone) void {
             const d = p.d;
             defer d.destroy();
+            const cancelled = !p.ok and d.cancel_requested.load(.acquire);
+            if (d.handle) |h| iface.services.downloadEnd(
+                h.id,
+                if (p.ok) .saved else if (cancelled) .cancelled else .failed,
+                if (p.ok or cancelled) null else d.fail orelse "unknown error",
+            );
             const b = d.browser_shared.browser orelse return;
             const self = from(b);
             self.private().downloads -= 1;
-            if (p.ok) {
+            if (cancelled) {
+                self.connLog(.warn, "download cancelled", .{ .file = d.file });
+                self.status("download cancelled: {s}", .{d.file});
+            } else if (p.ok) {
                 self.connLog(.info, "download saved", .{ .file = d.file, .path = d.dest.? });
                 iface.services.setDownloadDir(self.private().conn_name, std.fs.path.dirname(d.dest.?) orelse "/");
             } else {

@@ -33,13 +33,15 @@ headerbar.wm-header button.wm-newterm,
 headerbar.wm-header button.wm-newfiles,
 headerbar.wm-header button.wm-settings,
 headerbar.wm-header button.wm-connections,
+headerbar.wm-header menubutton.wm-downloads > button,
 headerbar.wm-header menubutton.wm-menubutton > button {
   min-width: 24px;
   min-height: 24px;
   padding: 5px;
   margin: 0;
 }
-headerbar.wm-header menubutton.wm-menubutton { margin: 0; padding: 0; }
+headerbar.wm-header menubutton.wm-menubutton,
+headerbar.wm-header menubutton.wm-downloads { margin: 0; padding: 0; }
 
 headerbar.wm-header button.wm-connections.active {
   background-color: alpha(currentColor, 0.15);
@@ -108,6 +110,50 @@ button.wm-x {
 .wm-pill.active:hover button.wm-x { opacity: 0.55; }
 .wm-pill.active button.wm-x:hover { opacity: 1; color: #f7768e; }
 
+/* --- downloads (deviation 77) ------------------------------------------
+   The header button: its icon over a thin meter that shows only while a
+   download is streaming; the icon takes the accent colour when one has
+   finished since the list was last open. Then the list in its popover. */
+menubutton.wm-downloads progressbar.wm-dl-meter { opacity: 0; margin: 0; padding: 0; min-width: 16px; }
+menubutton.wm-downloads.busy progressbar.wm-dl-meter { opacity: 1; }
+menubutton.wm-downloads.unseen image { color: #7aa2f7; }
+progressbar.wm-dl-meter > trough, progressbar.wm-dl-bar > trough {
+  min-height: 3px;
+  min-width: 16px;
+  border: none;
+  border-radius: 2px;
+  padding: 0;
+  margin: 0;
+  background-color: alpha(currentColor, 0.2);
+}
+progressbar.wm-dl-meter > trough > progress, progressbar.wm-dl-bar > trough > progress {
+  min-height: 3px;
+  min-width: 2px;
+  border: none;
+  border-radius: 2px;
+  margin: 0;
+  background-color: #7aa2f7;
+}
+popover.wm-dl-pop > contents { padding: 6px; min-width: 330px; }
+.wm-dl-top { padding: 2px 4px 6px 8px; }
+.wm-dl-title { font-weight: 600; font-size: 13px; }
+button.wm-dl-clear { font-size: 12px; font-weight: normal; padding: 2px 8px; min-height: 0; margin: 0; }
+.wm-dl-empty { padding: 14px 8px 16px; opacity: 0.55; font-size: 12.5px; }
+.wm-dl-row { padding: 0; margin: 0; }
+button.wm-dl-open { padding: 6px 8px; margin: 0; min-height: 0; font-weight: normal; border-radius: 6px; }
+/* A row that cannot be opened (running, failed, the file gone) is not a
+   greyed-out control: it reads as text. */
+button.wm-dl-open:disabled { opacity: 1; filter: none; color: inherit; }
+button.wm-dl-open:disabled label { color: inherit; }
+.wm-dl-row.failed .wm-dl-name, .wm-dl-row.cancelled .wm-dl-name { opacity: 0.6; }
+.wm-dl-row.saved button.wm-dl-open:disabled .wm-dl-name { text-decoration-line: line-through; opacity: 0.6; }
+.wm-dl-name { font-size: 13px; padding: 0; margin: 0; }
+.wm-dl-sub { font-size: 11px; opacity: 0.6; padding: 0; margin: 0; }
+.wm-dl-row.failed .wm-dl-sub { color: #f7768e; opacity: 1; }
+progressbar.wm-dl-bar { margin: 2px 0 1px; padding: 0; }
+button.wm-dl-side { min-width: 16px; min-height: 16px; padding: 5px; margin: 0 0 0 2px; opacity: 0.6; }
+button.wm-dl-side:hover { opacity: 1; }
+
 /* --- host views ------------------------------------------------------ */
 .wm-hostview { background-color: #16161e; }
 .wm-placeholder { color: #8a8aa0; font-size: 14px; }
@@ -126,3 +172,6 @@ window.wm-light .wm-pill.drop-after { box-shadow: 4px 0 0 -1px #2e7de9; }
 window.wm-light .wm-dot.connecting, window.wm-light .wm-dot.degraded { background-color: #8c6c3e; }
 window.wm-light .wm-dot.retry, window.wm-light .wm-dot.failed { background-color: #c8283f; }
 window.wm-light .wm-pill.active button.wm-x:hover { color: #c8283f; }
+window.wm-light menubutton.wm-downloads.unseen image { color: #2e7de9; }
+window.wm-light progressbar.wm-dl-meter > trough > progress, window.wm-light progressbar.wm-dl-bar > trough > progress { background-color: #2e7de9; }
+window.wm-light .wm-dl-row.failed .wm-dl-sub { color: #c8283f; }

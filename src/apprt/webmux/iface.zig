@@ -459,6 +459,33 @@ pub const services = struct {
     /// Remember the folder a download for this connection was saved to.
     pub var setDownloadDir: *const fn (conn_name: []const u8, dir: []const u8) void = defaultSetDownloadDir;
 
+    pub const DownloadOutcome = enum { saved, failed, cancelled };
+    /// A download the shell is tracking: its id for `downloadEnd`, and the
+    /// byte counter the streaming thread stores into (valid until
+    /// `downloadEnd`).
+    pub const DownloadHandle = struct { id: u64, received: *std.atomic.Value(u64) };
+    /// How the shell stops a download the user cancels in the header's
+    /// download list. Called on the main thread, never after `downloadEnd`.
+    pub const DownloadCancel = struct { ctx: *anyopaque, func: *const fn (ctx: *anyopaque) void };
+
+    /// A download starts streaming to `dest` (`total` bytes, if the host
+    /// said): the header's download button shows it. Main thread.
+    pub var downloadBegin: *const fn (conn_name: []const u8, name: []const u8, dest: []const u8, total: ?u64, cancel: ?DownloadCancel) DownloadHandle = defaultDownloadBegin;
+
+    /// That download is over; `err` says why it failed. Main thread.
+    pub var downloadEnd: *const fn (id: u64, outcome: DownloadOutcome, err: ?[]const u8) void = defaultDownloadEnd;
+
+    var default_received: std.atomic.Value(u64) = .init(0);
+    fn defaultDownloadBegin(conn_name: []const u8, name: []const u8, dest: []const u8, total: ?u64, cancel: ?DownloadCancel) DownloadHandle {
+        _ = total;
+        _ = cancel;
+        log.info("download begin [{s}] {s} -> {s}", .{ conn_name, name, dest });
+        return .{ .id = 0, .received = &default_received };
+    }
+    fn defaultDownloadEnd(id: u64, outcome: DownloadOutcome, err: ?[]const u8) void {
+        log.info("download end {d}: {t} {s}", .{ id, outcome, err orelse "" });
+    }
+
     fn defaultDownloadDir(conn_name: []const u8) ?[]const u8 {
         _ = conn_name;
         return null;

@@ -5,6 +5,7 @@ const std = @import("std");
 const iface = @import("../iface.zig");
 const hub = @import("hub.zig");
 const dev = @import("../dev.zig");
+const downloads = @import("downloads.zig");
 
 const alloc = std.heap.c_allocator;
 
@@ -13,6 +14,9 @@ pub fn register() void {
     iface.services.downloadDir = downloadDir;
     iface.services.setDownloadDir = setDownloadDir;
     iface.services.revealPane = revealPane;
+    iface.services.downloadBegin = downloads.begin;
+    iface.services.downloadEnd = downloads.end;
+    downloads.load();
 }
 
 /// Show a connection with one of its panes focused and in view: what a
