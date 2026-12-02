@@ -771,6 +771,12 @@ pub const Workspace = extern struct {
     /// holds none, so the pane chords still reach `pane.*`).
     pub fn focusKeyboard(self: *Self) void {
         const priv = self.private();
+        // A host that is not in front never takes the keyboard: its
+        // session list arriving, a session of its ending or a terminal it
+        // asked for showing up would otherwise pull the keys into a view
+        // nobody can see (GTK lets a widget in a hidden stack page hold
+        // the focus). The chrome focuses it when it comes to the front.
+        if (!priv.front) return;
         if (priv.model.focusedId()) |f| if (self.itemById(f)) |it| {
             if (it.pane) |p| {
                 p.grabFocus();
